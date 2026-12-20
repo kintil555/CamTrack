@@ -84,7 +84,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kintil555.camtrack.track.Pin
-import com.kintil555.camtrack.track.TrackExporter
 import kotlin.math.roundToInt
 
 /** Draw pins slightly ahead along their velocity to cancel preview-vs-analysis latency. */
@@ -168,7 +167,7 @@ fun TrackingScreen(vm: CamTrackViewModel, ui: UiState, snack: SnackbarHostState,
                 "Share last recording",
                 sideSize,
                 enabled = ui.lastJson != null && !ui.recording,
-                onClick = { ui.lastJson?.let { TrackExporter.share(ctx, ui.lastVideo, it) } },
+                onClick = { vm.askShareLast() },
             )
         }
 

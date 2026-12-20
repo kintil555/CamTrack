@@ -13,6 +13,15 @@ Android app (Kotlin, Jetpack Compose, Material 3, CameraX) that tracks handheld 
 5. Blender: in the app open **About > Blender add-on > Download .zip** (saved to `Download/CamTrack/CamTrack_Blender_Addon.zip`), copy it to your PC and install it (Preferences > Add-ons > Install from Disk). Open the video in the Movie Clip Editor, then Sidebar > CamTrack > **Import CamTrack JSON**.
    Optional: set focal length / sensor width, enable **Solve camera**.
 
+### Export platforms
+
+Tapping **Share** first asks which app or platform the export is for:
+- **Blender**: CamTrack JSON + video, imported with the CamTrack add-on (the options below).
+- **Viontri (web)**: a `.miframes` camera animation (position and rotation, 1 m = 16 Viontri units). Put the camera at the origin with no rotation, name it `Camera`, select it and import the file. Needs a recording with camera motion (ARCore or gyro).
+- **Prisma 3D**: a `.prisma` project with one camera and its animation clip (left-handed y-up, Z mirrored). Open it in Prisma 3D. Needs a recording with camera motion.
+
+Viontri and Prisma files are written to `Download/Exports/CamTrack/` and then handed to the share sheet (or only saved, with **Save to Downloads**).
+
 ### Share options
 
 Tap **Share** on a project:
@@ -53,6 +62,15 @@ Aplikasi Android (Kotlin, Jetpack Compose, Material 3, CameraX) untuk melacak pe
    Buka video di **Movie Clip Editor**, kemudian buka Sidebar > CamTrack > **Import CamTrack JSON**.
 
    Opsional: atur focal length / sensor width dan aktifkan **Solve camera**.
+
+## Platform Ekspor
+
+Saat mengetuk **Share**, pilih dulu aplikasi atau platform tujuan:
+- **Blender**: JSON CamTrack + video, diimpor dengan add-on CamTrack.
+- **Viontri (web)**: animasi kamera `.miframes` (posisi dan rotasi, 1 m = 16 unit Viontri). Letakkan kamera di titik asal tanpa rotasi, beri nama `Camera`, pilih, lalu impor file.
+- **Prisma 3D**: proyek `.prisma` berisi satu kamera beserta klip animasinya. Buka di Prisma 3D.
+
+Viontri dan Prisma membutuhkan rekaman yang memiliki gerakan kamera (ARCore atau gyro).
 
 ## Opsi Berbagi
 

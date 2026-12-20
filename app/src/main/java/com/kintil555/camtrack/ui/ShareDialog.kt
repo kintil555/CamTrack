@@ -26,6 +26,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -33,9 +36,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kintil555.camtrack.track.Project
-import com.kintil555.camtrack.track.TrackExporter
+import com.kintil555.camtrack.track.ExportTarget
 
-/** Share options for one project: other apps, Downloads folder, or the local Wi-Fi network. */
+/** Export flow for one project: pick the platform first, then share to apps, save to Downloads or (Blender) Wi-Fi. */
 @Composable
 fun ShareDialog(vm: CamTrackViewModel, p: Project, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
@@ -44,25 +47,47 @@ fun ShareDialog(vm: CamTrackViewModel, p: Project, onDismiss: () -> Unit) {
     // The Wi-Fi server only lives while this dialog is open.
     DisposableEffect(Unit) { onDispose { vm.stopWifi() } }
 
+    var target by remember { mutableStateOf<ExportTarget?>(null) }
+    val t = target
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Share ${p.name}", style = MaterialTheme.typography.titleMedium) },
+        title = {
+            Text(
+                if (t == null) "Export ${p.name} for…" else "${p.name} → ${t.label}",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ShareOption(Icons.Filled.Share, "Share to apps") {
-                    TrackExporter.share(ctx, p.video, p.json)
-                    onDismiss()
-                }
-                ShareOption(DownloadIcon, "Save to Downloads") {
-                    vm.saveToDownloads(ctx, p)
-                    onDismiss()
-                }
-                if (urls == null) {
-                    ShareOption(WifiIcon, "Share over Wi-Fi") { vm.startWifi(ctx) }
-                } else {
-                    WifiInfo(ctx, urls.orEmpty(), onStop = { vm.stopWifi() })
+            if (t == null) {
+                PlatformList { target = it }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        t.tip,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ShareOption(Icons.Filled.Share, "Share to apps") {
+                        vm.exportShare(ctx, t, p.json, p.video, p.name)
+                        onDismiss()
+                    }
+                    ShareOption(DownloadIcon, "Save to Downloads") {
+                        vm.exportSave(ctx, t, p)
+                        onDismiss()
+                    }
+                    if (t == ExportTarget.BLENDER) {
+                        if (urls == null) {
+                            ShareOption(WifiIcon, "Share over Wi-Fi") { vm.startWifi(ctx) }
+                        } else {
+                            WifiInfo(ctx, urls.orEmpty(), onStop = { vm.stopWifi() })
+                        }
+                    }
                 }
             }
+        },
+        dismissButton = {
+            if (t != null) TextButton(onClick = { vm.stopWifi(); target = null }) { Text("Change platform") }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )

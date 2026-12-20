@@ -18,7 +18,7 @@ Android app (Kotlin, Jetpack Compose, Material 3, CameraX) that tracks handheld 
 Tap **Share** on a project:
 - **Share to apps**: the usual Android share sheet (video + JSON).
 - **Save to Downloads**: copies video + JSON to `Download/Exports/CamTrack/`.
-- **Share over Wi-Fi**: starts a small web server on the phone (stops when you close the dialog). Open the shown address in a browser on the same Wi-Fi/hotspot to download files, or paste it into Blender: Movie Clip Editor > Sidebar > CamTrack > **Phone address**, then **Fetch from phone (Wi-Fi)**. It downloads the newest recording (video + JSON), opens the video and shows the import dialog. The address contains a random token; only people who have it can download.
+- **Share over Wi-Fi**: starts a small web server on the phone (stops when you close the dialog). Open the shown address in a browser on the same Wi-Fi/hotspot to download files, or paste it into Blender: 3D Viewport (or Movie Clip Editor) > press N > CamTrack tab > **Phone address**, then **Fetch from phone (Wi-Fi)**. It downloads the newest recording and shows the import dialog. No video or clip is needed to import the camera: the 3D Viewport panel keys the camera (ARCore position+rotation, or gyro rotation) and sets the timeline range. The 2D tracks still need the video open in the Movie Clip Editor. The address contains a random token; only people who have it can download.
 
 ### 3D preview
 

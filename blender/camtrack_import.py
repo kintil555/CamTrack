@@ -1,9 +1,9 @@
 bl_info = {
     "name": "CamTrack Import",
     "author": "kintil555",
-    "version": (1, 4, 0),
+    "version": (1, 5, 0),
     "blender": (4, 2, 0),
-    "location": "Movie Clip Editor > Sidebar > CamTrack",
+    "location": "3D Viewport / Movie Clip Editor > Sidebar (N) > CamTrack",
     "description": "Import 2D tracks recorded by the CamTrack Android app as Blender motion tracking markers",
     "category": "Video Tools",
 }
@@ -43,6 +43,9 @@ def resolve_fps(clip, data, override=0.0):
     """
     if override > 0:
         return float(override)
+    if clip is None:
+        r = bpy.context.scene.render
+        return float(r.fps) / float(r.fps_base or 1.0)
     fps = float(getattr(clip, "fps", 0.0) or 0.0)
     if fps > 0:
         return fps
@@ -316,31 +319,36 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
     refine_focal: BoolProperty(name="Refine focal length", description="Let the solver adjust focal length", default=True)
     key_gap: IntProperty(name="Keyframe gap", description="Frames between solver keyframes A and B", default=30, min=5)
 
-    @classmethod
-    def poll(cls, context):
-        sd = context.space_data
-        return sd is not None and sd.type == "CLIP_EDITOR" and sd.clip is not None
-
     def execute(self, context):
-        clip = context.space_data.clip
+        clip = _get_clip(context)
         try:
             data = load_session(self.filepath)
         except (OSError, ValueError, KeyError) as e:
             self.report({"ERROR"}, "Cannot read file: %s" % e)
             return {"CANCELLED"}
 
-        n = import_tracks(clip, data, self.offset, self.min_length, self.prefix, fps_override=self.fps_override)
-        apply_camera_settings(clip, self.focal_mm, self.sensor_mm)
-        if self.refine_focal:
-            refine_intrinsics(clip)
-        msg = "Imported %d tracks @ %.3f fps" % (n, resolve_fps(clip, data, self.fps_override))
-        if self.import_rotation:
-            if import_pose_camera(context, clip, data, self.offset, self.fps_override):
-                msg += ", camera position+rotation keyed (ARCore)"
-            elif import_camera(context, clip, data, self.offset, self.fps_override):
-                msg += ", camera rotation keyed"
+        msg = ""
+        n = 0
+        if clip is not None:
+            n = import_tracks(clip, data, self.offset, self.min_length, self.prefix, fps_override=self.fps_override)
+            apply_camera_settings(clip, self.focal_mm, self.sensor_mm)
+            if self.refine_focal:
+                refine_intrinsics(clip)
+            msg = "Imported %d tracks @ %.3f fps" % (n, resolve_fps(clip, data, self.fps_override))
+        if self.import_rotation or clip is None:
+            cam = import_pose_camera(context, clip, data, self.offset, self.fps_override)
+            kind = "position+rotation keyed (ARCore)"
+            if not cam:
+                cam = import_camera(context, clip, data, self.offset, self.fps_override)
+                kind = "rotation keyed"
+            if cam:
+                msg += ("; " if msg else "") + "camera " + kind
+                _fit_timeline(context, cam)
+            elif clip is None:
+                self.report({"WARNING"}, "No camera data in this file (needs a recording from a newer app)")
+                return {"CANCELLED"}
 
-        if self.solve and n >= 8:
+        if self.solve and clip is not None and n >= 8:
             keys = pick_keyframes(clip, self.key_gap)
             if keys:
                 clip.tracking.settings.keyframe_a, clip.tracking.settings.keyframe_b = keys
@@ -352,10 +360,29 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
                 except RuntimeError as e:
                     self.report({"WARNING"}, "Solve failed: %s" % e)
         elif self.solve:
-            self.report({"WARNING"}, "Need at least 8 tracks to solve")
+            self.report({"WARNING"}, "Solve needs a clip with at least 8 tracks (use the Movie Clip Editor)")
 
         self.report({"INFO"}, msg)
         return {"FINISHED"}
+
+
+def _fit_timeline(context, cam):
+    """Make the scene range cover the keyed camera so it plays right away."""
+    ad = cam.animation_data
+    if ad is None or ad.action is None:
+        return
+    a, b = ad.action.frame_range
+    context.scene.frame_start = int(a)
+    context.scene.frame_end = max(int(b), int(a) + 1)
+    context.scene.frame_set(context.scene.frame_start)
+
+
+def _get_clip(context):
+    """The clip open in the Movie Clip Editor, or None (3D Viewport, or no clip loaded)."""
+    sd = context.space_data
+    if sd is not None and sd.type == "CLIP_EDITOR":
+        return sd.clip
+    return None
 
 
 def _normalize_base(url):
@@ -379,18 +406,13 @@ class CAMTRACK_OT_fetch_phone(bpy.types.Operator):
     bl_description = "Download a recording from the CamTrack app over the local network, then open the import dialog"
 
     index: IntProperty(name="Recording", description="0 = newest recording on the phone", default=0, min=0)
-    download_video: BoolProperty(name="Download video", description="Also download the .mp4 and open it as the clip", default=True)
+    download_video: BoolProperty(name="Download video", description="Also download the .mp4 (only needed to import 2D tracks in the Movie Clip Editor)", default=False)
     folder: StringProperty(
         name="Save to",
         description="Folder for the downloaded files",
         default=os.path.join("~", "CamTrack"),
         subtype="DIR_PATH",
     )
-
-    @classmethod
-    def poll(cls, context):
-        sd = context.space_data
-        return sd is not None and sd.type == "CLIP_EDITOR"
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
@@ -417,16 +439,15 @@ class CAMTRACK_OT_fetch_phone(bpy.types.Operator):
             self.report({"ERROR"}, "Fetch failed: %s" % e)
             return {"CANCELLED"}
 
-        if video_path:
+        sd = context.space_data
+        if video_path and sd is not None and sd.type == "CLIP_EDITOR" and sd.clip is None:
             bpy.ops.clip.open(directory=folder + os.sep, files=[{"name": os.path.basename(video_path)}])
-        if context.space_data.clip is None:
-            self.report({"WARNING"}, "Saved %s. Open the video, then import the JSON." % json_path)
-            return {"FINISHED"}
         bpy.ops.camtrack.import_json("INVOKE_DEFAULT", filepath=json_path)
         return {"FINISHED"}
 
 
 class CAMTRACK_PT_panel(bpy.types.Panel):
+    """Sidebar (N) panel in the Movie Clip Editor."""
     bl_label = "CamTrack"
     bl_space_type = "CLIP_EDITOR"
     bl_region_type = "UI"
@@ -442,7 +463,21 @@ class CAMTRACK_PT_panel(bpy.types.Panel):
         col.operator(CAMTRACK_OT_fetch_phone.bl_idname, icon="URL")
 
 
-classes = (CAMTRACK_OT_import, CAMTRACK_OT_fetch_phone, CAMTRACK_PT_panel)
+class CAMTRACK_PT_panel_view3d(CAMTRACK_PT_panel):
+    """Sidebar (N) panel in the 3D Viewport: no video or clip needed, imports the camera."""
+    bl_space_type = "VIEW_3D"
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.label(text="Camera from the CamTrack app")
+        col.operator(CAMTRACK_OT_import.bl_idname, icon="IMPORT")
+        col.separator()
+        col.label(text="Over Wi-Fi (phone and PC on one network)")
+        col.prop(context.window_manager, "camtrack_url", text="Phone address")
+        col.operator(CAMTRACK_OT_fetch_phone.bl_idname, icon="URL")
+
+
+classes = (CAMTRACK_OT_import, CAMTRACK_OT_fetch_phone, CAMTRACK_PT_panel, CAMTRACK_PT_panel_view3d)
 
 
 def register():

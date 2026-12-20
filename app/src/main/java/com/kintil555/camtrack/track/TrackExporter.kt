@@ -16,7 +16,9 @@ object TrackExporter {
     fun toJson(s: SessionSnapshot, video: String?, orientation: String): String {
         val portrait = orientation == "portrait"
         val sb = StringBuilder(s.tracks.sumOf { it.n } * 24 + 256)
-        sb.append("{\"format\":\"camtrack\",\"version\":1")
+        val g = s.geometry
+        val v2 = g != null && s.rotT.isNotEmpty()
+        sb.append("{\"format\":\"camtrack\",\"version\":").append(if (v2) 2 else 1)
         sb.append(",\"video\":").append(if (video == null) "null" else "\"$video\"")
         sb.append(",\"orientation\":\"").append(orientation).append('"')
         sb.append(",\"aspect_w\":").append(if (portrait) 9 else 16)
@@ -24,6 +26,17 @@ object TrackExporter {
         sb.append(",\"fps\":").append(r(s.fps))
         sb.append(",\"duration\":").append(r(s.duration))
         sb.append(",\"frames\":").append(s.frames)
+        if (v2 && g != null) {
+            sb.append(",\"camera\":{\"focal_mm\":").append(r(g.focalMm))
+            sb.append(",\"sensor_long_mm\":").append(r(g.sensorLongMm))
+            sb.append(",\"sensor_short_mm\":").append(r(g.sensorShortMm)).append('}')
+            sb.append(",\"rotation\":{")
+            sb.append("\"t\":[")
+            for (i in s.rotT.indices) { if (i > 0) sb.append(','); sb.append(r(s.rotT[i])) }
+            sb.append("],\"q\":[")
+            for (i in s.rotQ.indices) { if (i > 0) sb.append(','); sb.append(r(s.rotQ[i])) }
+            sb.append("]}")
+        }
         sb.append(",\"tracks\":[")
         s.tracks.forEachIndexed { i, tr ->
             if (i > 0) sb.append(',')

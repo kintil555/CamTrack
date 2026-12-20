@@ -247,6 +247,7 @@ class CamTrackViewModel : ViewModel() {
 
     override fun onCleared() {
         recording?.stop()
+        engine.detachSensors()
         analysisExecutor.shutdown()
     }
 }

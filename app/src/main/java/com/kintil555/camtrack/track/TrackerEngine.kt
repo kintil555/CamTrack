@@ -52,6 +52,10 @@ class SessionSnapshot(
     val frames: Int,
     val duration: Float,
     val fps: Float,
+    /** Camera orientation per analyzed frame: times and world<-camera quaternions (w,x,y,z), upright image axes. */
+    val rotT: FloatArray = FloatArray(0),
+    val rotQ: FloatArray = FloatArray(0),
+    val geometry: CameraGeometry? = null,
 )
 
 class TrackerEngine : ImageAnalysis.Analyzer {
@@ -101,6 +105,27 @@ class TrackerEngine : ImageAnalysis.Analyzer {
     private var prevTsForDt = 0L
     private var fpsEma = 0f
 
+    // Sensor fusion: gyro orientation seeds LK and coasts pins through blur.
+    private var motion: MotionSensor? = null
+    @Volatile private var geom: CameraGeometry? = null
+    private val qTmp = FloatArray(4)
+    private val rwd = FloatArray(9)
+    private var rCur = FloatArray(9)
+    private var rPrev = FloatArray(9)
+    private val relRot = FloatArray(9)
+    private val rzT = FloatArray(9)
+    private val rUp = FloatArray(9)
+    private val qUp = FloatArray(4)
+    private val pr = FloatArray(2)
+    private var curRotOk = false
+    private var prevRotOk = false
+    private var relOk = false
+    private var fpx = 1f
+    private var gyroScore = 0 // >= GYRO_ON: gyro prediction has been agreeing with the image measurement
+    private var rotT = FloatArray(256)
+    private var rotQ = FloatArray(1024)
+    private var rotN = 0
+
     // Global (camera) motion: similarity q = a*p + b, a = ar + i*ai. m* = this step, l* = last step.
     private var mAr = 1f
     private var mAi = 0f
@@ -127,6 +152,19 @@ class TrackerEngine : ImageAnalysis.Analyzer {
     private var recSeconds = 0f
     private var session = LinkedHashMap<Int, TrackData>()
 
+    /** Starts IMU fusion and reads the camera's physical data. Safe to call repeatedly. */
+    fun attachSensors(ctx: android.content.Context) {
+        val app = ctx.applicationContext
+        if (geom == null) geom = CameraGeometry.query(app)
+        if (motion == null) motion = MotionSensor(app)
+        motion?.start()
+    }
+
+    fun detachSensors() {
+        motion?.stop()
+        motion = null
+    }
+
     fun tap(u: Float, v: Float) {
         cmds.add(Cmd.Tap(u, v))
     }
@@ -141,6 +179,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
             session = LinkedHashMap()
             recFrames = 0
             recSeconds = 0f
+            rotN = 0
             recordPending = true
             recording = true
         }
@@ -158,6 +197,9 @@ class TrackerEngine : ImageAnalysis.Analyzer {
                 recFrames,
                 recSeconds,
                 fps,
+                rotT.copyOf(rotN),
+                rotQ.copyOf(rotN * 4),
+                geom,
             )
         }
     }
@@ -211,6 +253,8 @@ class TrackerEngine : ImageAnalysis.Analyzer {
             lastRot = rot
             pins.clear()
             havePrev = false
+            prevRotOk = false
+            gyroScore = 0
             lOk = false
             mOk = false
         }
@@ -225,6 +269,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         lastTs = ts
 
         drainCommands(w, h, rot)
+        updateRotation(ts, w)
 
         val dt = if (prevTsForDt != 0L && ts > prevTsForDt) (ts - prevTsForDt) / 1e9f else 1f / 30f
         prevTsForDt = ts
@@ -272,6 +317,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
                     val (u, v) = toUpright(p.x, p.y, w, h, rot)
                     session.getOrPut(p.id) { TrackData(p.id) }.add(t, u, v)
                 }
+                if (curRotOk) recordRotation(t, rot)
                 recFrames++
                 recSeconds = t
             }
@@ -285,7 +331,96 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         prev = cur
         cur = tmp
         havePrev = true
+        System.arraycopy(rCur, 0, rPrev, 0, 9)
+        prevRotOk = curRotOk
         frameIdx++
+    }
+
+    /** Camera (buffer axes) -> world rotation for this frame, and the rotation since the last frame. */
+    private fun updateRotation(ts: Long, w: Int) {
+        relOk = false
+        curRotOk = false
+        val g = geom
+        val m = motion
+        if (g == null || m == null || !m.quatAt(ts, qTmp)) return
+        Rot.quatToMat(qTmp, rwd)
+        Rot.mulBT(rwd, g.devToCam, rCur)
+        curRotOk = true
+        fpx = g.focalPx(w)
+        if (havePrev && prevRotOk) {
+            Rot.mulAT(rCur, rPrev, relRot)
+            relOk = true
+        }
+    }
+
+    /** Pure-rotation image motion K * R * K^-1 from the previous frame to this one. Result in [pr]. */
+    private fun gyroPredict(x: Float, y: Float, w: Int, h: Int): Boolean {
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val rx = (x - cx) / fpx
+        val ry = (y - cy) / fpx
+        val r = relRot
+        val z = r[6] * rx + r[7] * ry + r[8]
+        if (z < 0.2f) return false
+        pr[0] = fpx * (r[0] * rx + r[1] * ry + r[2]) / z + cx
+        pr[1] = fpx * (r[3] * rx + r[4] * ry + r[5]) / z + cy
+        return true
+    }
+
+    /** Compare gyro prediction with the measured camera model; trust the gyro only while they agree. */
+    private fun scoreGyro(w: Int, h: Int) {
+        if (!relOk) return
+        var err = 0f
+        var disp = 0f
+        for (k in 0 until 5) {
+            val x = if (k == 0) w * 0.5f else w * (if (k % 2 == 1) 0.25f else 0.75f)
+            val y = if (k == 0) h * 0.5f else h * (if (k < 3) 0.25f else 0.75f)
+            if (!gyroPredict(x, y, w, h)) {
+                gyroScore = 0
+                return
+            }
+            val qx = mAr * x - mAi * y + mBx
+            val qy = mAi * x + mAr * y + mBy
+            err += hypot(pr[0] - qx, pr[1] - qy)
+            disp += hypot(qx - x, qy - y)
+        }
+        err /= 5f
+        disp /= 5f
+        gyroScore = if (err < maxOf(2.5f, 0.3f * disp)) minOf(gyroScore + 1, 30) else maxOf(gyroScore - 3, 0)
+    }
+
+    /** Camera model from the gyro alone: fit a similarity to a grid of predicted points. */
+    private fun fitFromGyro(w: Int, h: Int): Boolean {
+        var k = 0
+        for (iy in 0..4) {
+            for (ix in 0..4) {
+                val x = w * (0.1f + 0.2f * ix)
+                val y = h * (0.1f + 0.2f * iy)
+                if (!gyroPredict(x, y, w, h)) return false
+                sx[k] = x; sy[k] = y; tx[k] = pr[0]; ty[k] = pr[1]
+                k++
+            }
+        }
+        return fitModel(k)
+    }
+
+    /** Stores world<-camera orientation in upright image axes (x right, y down, z forward). */
+    private fun recordRotation(t: Float, rot: Int) {
+        Rot.rzT(rot, rzT)
+        Rot.mul(rCur, rzT, rUp)
+        Rot.matToQuat(rUp, qUp)
+        if (rotN > 0) {
+            val o = (rotN - 1) * 4
+            val dot = rotQ[o] * qUp[0] + rotQ[o + 1] * qUp[1] + rotQ[o + 2] * qUp[2] + rotQ[o + 3] * qUp[3]
+            if (dot < 0f) for (i in 0..3) qUp[i] = -qUp[i]
+        }
+        if (rotN == rotT.size) {
+            rotT = rotT.copyOf(rotN * 2)
+            rotQ = rotQ.copyOf(rotN * 8)
+        }
+        rotT[rotN] = t
+        System.arraycopy(qUp, 0, rotQ, rotN * 4, 4)
+        rotN++
     }
 
     private fun newPin(x: Float, y: Float): P {
@@ -318,12 +453,16 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         // Phase A: LK candidate for every live pin. Camera motion is smooth, so last step's
         // global motion is the best initial guess.
         var n = 0
+        val useGyro = relOk && gyroScore >= GYRO_ON
         for (p in pins) {
             p.hasCand = false
             if (p.lost > 0) continue
             val gx: Float
             val gy: Float
-            if (lOk) {
+            if (useGyro && gyroPredict(p.x, p.y, w, h)) {
+                gx = pr[0] - p.x
+                gy = pr[1] - p.y
+            } else if (lOk) {
                 gx = (lAr * p.x - lAi * p.y + lBx - p.x) * ratio
                 gy = (lAi * p.x + lAr * p.y + lBy - p.y) * ratio
             } else {
@@ -341,6 +480,8 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         }
 
         mOk = fitModel(n)
+        if (mOk && n >= 6) scoreGyro(w, h)
+        if (!mOk && useGyro) mOk = fitFromGyro(w, h) // blurred / textureless frame: the gyro still knows
         if (!mOk && lOk) { // blurry frame: keep coasting on the previous camera motion
             mAr = lAr; mAi = lAi; mBx = lBx; mBy = lBy
             mOk = true
@@ -526,6 +667,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
 
     companion object {
         private const val LEVELS = 3
+        private const val GYRO_ON = 6 // consecutive-ish agreeing frames before the gyro seeds LK
         private const val TRACK_REL = 0.8f // max LK residual relative to patch contrast
         private const val ANCHOR_REL = 0.5f // anchor match accepted below this
         private const val REANCHOR_REL = 0.35f // LK-only match may renew a stale anchor below this

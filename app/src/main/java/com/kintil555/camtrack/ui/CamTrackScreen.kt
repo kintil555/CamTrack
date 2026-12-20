@@ -180,6 +180,7 @@ private suspend fun bindCamera(
     orientation: Orientation,
 ) {
     val provider = awaitProvider(ctx)
+    vm.engine.attachSensors(ctx)
     val rot = if (orientation == Orientation.Portrait) Surface.ROTATION_0 else Surface.ROTATION_90
     val ratio = AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
 

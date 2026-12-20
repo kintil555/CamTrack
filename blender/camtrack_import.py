@@ -1,7 +1,7 @@
 bl_info = {
     "name": "CamTrack Import",
     "author": "kintil555",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (4, 2, 0),
     "location": "Movie Clip Editor > Sidebar > CamTrack",
     "description": "Import 2D tracks recorded by the CamTrack Android app as Blender motion tracking markers",
@@ -13,6 +13,7 @@ import json
 import math
 
 import bpy
+from mathutils import Matrix, Quaternion
 from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
@@ -139,6 +140,54 @@ def import_tracks(clip, data, offset=0, min_length=10, prefix="CT_", pattern_px=
     return created
 
 
+def _slerp_at(ts, qs, t):
+    i = bisect.bisect_right(ts, t)
+    if i <= 0:
+        return qs[0].copy()
+    if i >= len(ts):
+        return qs[-1].copy()
+    span = ts[i] - ts[i - 1]
+    if span <= 0:
+        return qs[i - 1].copy()
+    return qs[i - 1].slerp(qs[i], (t - ts[i - 1]) / span)
+
+
+def import_camera(context, clip, data, offset=0, fps_override=0.0):
+    """Keyframe a camera with the phone's real orientation (gyro fusion, v2 files only).
+
+    JSON q = world<-camera in image axes (x right, y down, z forward), world z-up.
+    Blender cameras look down -Z with +Y up, so the camera frame is flipped on y and z.
+    """
+    rot, cam = data.get("rotation"), data.get("camera")
+    if not rot or not cam or not rot.get("t"):
+        return None
+    fps = resolve_fps(clip, data, fps_override)
+    ts, flat = rot["t"], rot["q"]
+    flip = Matrix.Diagonal((1.0, -1.0, -1.0))
+    qs = []
+    for i in range(len(ts)):
+        q = Quaternion(flat[4 * i:4 * i + 4])
+        qb = (q.to_matrix() @ flip).to_quaternion()
+        if qs and qs[-1].dot(qb) < 0:
+            qb.negate()
+        qs.append(qb)
+
+    cd = bpy.data.cameras.new("CamTrack")
+    cd.sensor_fit = "AUTO"
+    cd.sensor_width = cam["sensor_long_mm"]
+    cd.lens = cam["focal_mm"]
+    obj = bpy.data.objects.new("CamTrack_Camera", cd)
+    context.scene.collection.objects.link(obj)
+    context.scene.camera = obj
+    obj.rotation_mode = "QUATERNION"
+    f0 = int(math.ceil(ts[0] * fps - 1e-6))
+    f1 = int(math.floor(ts[-1] * fps + 1e-6))
+    for f in range(f0, f1 + 1):
+        obj.rotation_quaternion = _slerp_at(ts, qs, f / fps)
+        obj.keyframe_insert("rotation_quaternion", frame=1 + f + offset)
+    return obj
+
+
 def apply_camera_settings(clip, focal_mm, sensor_mm):
     cam = clip.tracking.camera
     if sensor_mm > 0:
@@ -193,6 +242,7 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
     prefix: StringProperty(name="Name prefix", default="CT_")
     focal_mm: FloatProperty(name="Focal length (mm)", description="0 keeps the current value", default=0.0, min=0.0)
     sensor_mm: FloatProperty(name="Sensor width (mm)", description="0 keeps the current value", default=0.0, min=0.0)
+    import_rotation: BoolProperty(name="Import phone camera rotation", description="Key a camera with the gyro orientation recorded by the app", default=True)
     solve: BoolProperty(name="Solve camera", description="Run camera solve after import", default=False)
     setup_scene: BoolProperty(name="Setup tracking scene", description="Create camera, constraints and background after a solve", default=False)
     fps_override: FloatProperty(
@@ -222,6 +272,8 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
         if self.refine_focal:
             refine_intrinsics(clip)
         msg = "Imported %d tracks @ %.3f fps" % (n, resolve_fps(clip, data, self.fps_override))
+        if self.import_rotation and import_camera(context, clip, data, self.offset, self.fps_override):
+            msg += ", camera rotation keyed"
 
         if self.solve and n >= 8:
             keys = pick_keyframes(clip, self.key_gap)

@@ -45,6 +45,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kintil555.camtrack.BuildConfig
+import com.kintil555.camtrack.track.AddonExporter
 import com.kintil555.camtrack.track.TrackExporter
 import com.kintil555.camtrack.update.UpdateState
 import kotlin.coroutines.resume
@@ -73,9 +74,12 @@ fun CamTrackApp(vm: CamTrackViewModel) {
     LaunchedEffect(ui.message) {
         val msg = ui.message ?: return@LaunchedEffect
         val json = ui.lastJson
-        val res = snack.showSnackbar(msg, actionLabel = if (json != null) "Share" else null)
-        if (res == SnackbarResult.ActionPerformed && json != null) {
-            TrackExporter.share(ctx, ui.lastVideo, json)
+        val addon = ui.addonUri
+        val isAddon = ui.messageIsAddon && addon != null
+        val canShare = isAddon || json != null
+        val res = snack.showSnackbar(msg, actionLabel = if (canShare) "Share" else null)
+        if (res == SnackbarResult.ActionPerformed) {
+            if (isAddon) AddonExporter.share(ctx, addon!!) else json?.let { TrackExporter.share(ctx, ui.lastVideo, it) }
         }
         vm.consumeMessage()
     }

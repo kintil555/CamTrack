@@ -24,25 +24,32 @@ android {
     }
 
     signingConfigs {
-        // Stable key so in-app updates install over older versions.
+        // Stable key so in-app updates install over older builds. Only set up when the CI
+        // secrets (or a local KEYSTORE_FILE) are present; otherwise Gradle's debug key is used.
         if (ksFile != null) {
-            create("ci") {
+            create("shared") {
+                val pass = System.getenv("KEYSTORE_PASSWORD")
                 storeFile = file(ksFile)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                storePassword = pass
                 keyAlias = System.getenv("KEYSTORE_ALIAS") ?: "camtrack"
-                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+                keyPassword = pass
             }
         }
     }
 
     buildTypes {
         debug {
-            signingConfigs.findByName("ci")?.let { signingConfig = it }
+            signingConfigs.findByName("shared")?.let { signingConfig = it }
         }
         release {
             isMinifyEnabled = false
-            signingConfigs.findByName("ci")?.let { signingConfig = it }
+            signingConfigs.findByName("shared")?.let { signingConfig = it }
         }
+    }
+
+    // The Blender add-on is bundled into the app so it can be exported as a zip.
+    sourceSets {
+        getByName("main").assets.srcDir("../blender")
     }
 
     compileOptions {

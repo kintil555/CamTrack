@@ -10,7 +10,7 @@ Android app (Kotlin, Jetpack Compose, Material 3, CameraX) that tracks handheld 
    - Video: `Movies/CamTrack/CamTrack_<time>.mp4`
    - Tracks: `Download/CamTrack/CamTrack_<time>.json`
 4. **Share** both files to your PC.
-5. Blender: install `blender/camtrack_import.py` (Preferences > Add-ons > Install from Disk). Open the video in the Movie Clip Editor, then Sidebar > CamTrack > **Import CamTrack JSON**.
+5. Blender: in the app open **About > Blender add-on > Download .zip** (saved to `Download/CamTrack/CamTrack_Blender_Addon.zip`), copy it to your PC and install it (Preferences > Add-ons > Install from Disk). Open the video in the Movie Clip Editor, then Sidebar > CamTrack > **Import CamTrack JSON**.
    Optional: set focal length / sensor width, enable **Solve camera**.
 
 Coordinates are normalized, so the JSON also fits a higher-quality copy of the same video with the same framing.
@@ -36,4 +36,11 @@ Local: Android Studio, or `gradle assembleDebug` (JDK 17, Gradle 8.13).
 Every push to `main` builds the APK and publishes release `v1.0.<run number>` automatically (versionCode = run number).
 The app checks the latest release on start and via **Check for updates**, downloads the APK and opens the system installer.
 
-Updates only install over an older build if both are signed with the same key. Add repo secrets `KEYSTORE_B64` (base64 of a .jks, alias `camtrack`) and `KEYSTORE_PASSWORD` (store and key password). Without them every CI build gets a random debug key and the installer rejects the update (uninstall once, then install the new build).
+Updates only install over an older build when both are signed with the same key. Create one private key and add it as repo secrets:
+
+```
+keytool -genkeypair -alias camtrack -keyalg RSA -keysize 2048 -validity 36500 -keystore camtrack.jks
+base64 -w0 camtrack.jks     # value for KEYSTORE_B64 (macOS: base64 -i camtrack.jks)
+```
+Secrets: `KEYSTORE_B64` (that base64) and `KEYSTORE_PASSWORD` (store and key password; use the same for both). Keep `camtrack.jks` private and never commit it. Without the secrets every CI build gets a random debug key and the installer rejects the update.
+The app checks the downloaded APK's signature before opening the installer and explains the problem if it differs. After the first build signed with your key, uninstall the old build once, then install the new one.

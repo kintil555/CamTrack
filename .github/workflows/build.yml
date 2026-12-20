@@ -40,6 +40,12 @@ jobs:
       - name: Build APK
         run: gradle --no-daemon assembleDebug -PappVersionCode=${{ github.run_number }} -PappVersionName=${{ env.VERSION }}
 
+      - name: Package Blender add-on
+        run: |
+          mkdir -p addon/camtrack_import
+          cp blender/camtrack_import.py addon/camtrack_import/__init__.py
+          (cd addon && zip -r ../CamTrack_Blender_Addon.zip camtrack_import)
+
       - name: Name APK
         run: cp app/build/outputs/apk/debug/app-debug.apk "CamTrack-v${VERSION}.apk"
 
@@ -59,4 +65,5 @@ jobs:
           generate_release_notes: true
           files: |
             CamTrack-v${{ env.VERSION }}.apk
+            CamTrack_Blender_Addon.zip
             blender/camtrack_import.py

@@ -8,3 +8,5 @@ captures/
 *.apk
 *.aab
 __pycache__/
+*.jks
+*.keystore

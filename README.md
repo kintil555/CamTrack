@@ -30,3 +30,10 @@ Local: Android Studio, or `gradle assembleDebug` (JDK 17, Gradle 8.13).
  "tracks":[{"id":1,"t":[sec...],"x":[0..1...],"y":[0..1...]}]}
 ```
 `x`,`y`: upright frame, origin top-left.
+
+## Releases and in-app update
+
+Every push to `main` builds the APK and publishes release `v1.0.<run number>` automatically (versionCode = run number).
+The app checks the latest release on start and via **Check for updates**, downloads the APK and opens the system installer.
+
+Updates only install over an older build if both are signed with the same key. Add repo secrets `KEYSTORE_B64` (base64 of a .jks, alias `camtrack`) and `KEYSTORE_PASSWORD` (store and key password). Without them every CI build gets a random debug key and the installer rejects the update (uninstall once, then install the new build).

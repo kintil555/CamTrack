@@ -79,7 +79,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kintil555.camtrack.BuildConfig
 import com.kintil555.camtrack.track.TrackExporter
+import com.kintil555.camtrack.update.UpdateState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
@@ -90,6 +95,8 @@ fun CamTrackApp(vm: CamTrackViewModel) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val eng by vm.engine.state.collectAsStateWithLifecycle()
     val snack = remember { SnackbarHostState() }
+    val upd by vm.update.collectAsStateWithLifecycle()
+    UpdateDialog(vm, upd)
 
     var granted by remember {
         mutableStateOf(
@@ -266,7 +273,65 @@ private fun Controls(
                     Text("  Share")
                 }
             }
+
+            TextButton(
+                onClick = { vm.checkUpdate(silent = false) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("v${BuildConfig.VERSION_NAME} · Check for updates")
+            }
         }
+    }
+}
+
+@Composable
+private fun UpdateDialog(vm: CamTrackViewModel, state: UpdateState) {
+    val ctx = LocalContext.current
+    when (state) {
+        UpdateState.Idle -> Unit
+        UpdateState.Checking -> AlertDialog(
+            onDismissRequest = { vm.dismissUpdate() },
+            confirmButton = {},
+            title = { Text("Checking for updates") },
+            text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
+        )
+        UpdateState.UpToDate -> AlertDialog(
+            onDismissRequest = { vm.dismissUpdate() },
+            confirmButton = { TextButton(onClick = { vm.dismissUpdate() }) { Text("OK") } },
+            title = { Text("Up to date") },
+            text = { Text("You have the latest version (v${BuildConfig.VERSION_NAME}).") },
+        )
+        is UpdateState.Available -> AlertDialog(
+            onDismissRequest = { vm.dismissUpdate() },
+            confirmButton = { Button(onClick = { vm.downloadUpdate(ctx) }) { Text("Download") } },
+            dismissButton = { TextButton(onClick = { vm.dismissUpdate() }) { Text("Later") } },
+            title = { Text("Update ${state.info.tag}") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Current: v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
+                    if (state.info.notes.isNotBlank()) Text(state.info.notes.take(800))
+                }
+            },
+        )
+        is UpdateState.Downloading -> AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {},
+            title = { Text("Downloading") },
+            text = { LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth()) },
+        )
+        is UpdateState.Ready -> AlertDialog(
+            onDismissRequest = { vm.dismissUpdate() },
+            confirmButton = { Button(onClick = { vm.installUpdate(ctx) }) { Text("Install") } },
+            dismissButton = { TextButton(onClick = { vm.dismissUpdate() }) { Text("Cancel") } },
+            title = { Text("Ready to install") },
+            text = { Text("If prompted, allow installs from CamTrack, go back, then tap Install again.") },
+        )
+        is UpdateState.Error -> AlertDialog(
+            onDismissRequest = { vm.dismissUpdate() },
+            confirmButton = { TextButton(onClick = { vm.dismissUpdate() }) { Text("OK") } },
+            title = { Text("Update failed") },
+            text = { Text(state.message) },
+        )
     }
 }
 

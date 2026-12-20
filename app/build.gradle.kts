@@ -6,6 +6,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// CI passes -PappVersionCode=<run number> -PappVersionName=1.0.<run number>
+val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 1
+val appVersionName = (project.findProperty("appVersionName") as String?) ?: "1.0.0"
+val ksFile: String? = System.getenv("KEYSTORE_FILE")
+
 android {
     namespace = "com.kintil555.camtrack"
     compileSdk = 35
@@ -14,13 +19,29 @@ android {
         applicationId = "com.kintil555.camtrack"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
+    }
+
+    signingConfigs {
+        // Stable key so in-app updates install over older versions.
+        if (ksFile != null) {
+            create("ci") {
+                storeFile = file(ksFile)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEYSTORE_ALIAS") ?: "camtrack"
+                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfigs.findByName("ci")?.let { signingConfig = it }
+        }
         release {
             isMinifyEnabled = false
+            signingConfigs.findByName("ci")?.let { signingConfig = it }
         }
     }
 
@@ -31,6 +52,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

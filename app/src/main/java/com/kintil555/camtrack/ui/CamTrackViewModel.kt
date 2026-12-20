@@ -12,7 +12,10 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.kintil555.camtrack.BuildConfig
 import com.kintil555.camtrack.track.TrackExporter
+import com.kintil555.camtrack.update.UpdateState
+import com.kintil555.camtrack.update.Updater
 import com.kintil555.camtrack.track.TrackerEngine
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -46,6 +49,54 @@ class CamTrackViewModel : ViewModel() {
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui
+
+    private val _update = MutableStateFlow<UpdateState>(UpdateState.Idle)
+    val update: StateFlow<UpdateState> = _update
+
+    init {
+        checkUpdate(silent = true)
+    }
+
+    /** silent = startup check: only surfaces a dialog when a newer version exists. */
+    fun checkUpdate(silent: Boolean) {
+        val s = _update.value
+        if (s is UpdateState.Checking || s is UpdateState.Downloading) return
+        if (!silent) _update.value = UpdateState.Checking
+        viewModelScope.launch {
+            runCatching { Updater.fetchLatest() }
+                .onSuccess { info ->
+                    _update.value = when {
+                        info != null && Updater.isNewer(info.version, BuildConfig.VERSION_NAME) ->
+                            UpdateState.Available(info)
+                        silent -> UpdateState.Idle
+                        else -> UpdateState.UpToDate
+                    }
+                }
+                .onFailure {
+                    _update.value = if (silent) UpdateState.Idle else UpdateState.Error(it.message ?: "Network error")
+                }
+        }
+    }
+
+    fun downloadUpdate(ctx: Context) {
+        val a = _update.value as? UpdateState.Available ?: return
+        val app = ctx.applicationContext
+        _update.value = UpdateState.Downloading(0f)
+        viewModelScope.launch {
+            runCatching { Updater.download(app, a.info) { p -> _update.value = UpdateState.Downloading(p) } }
+                .onSuccess { _update.value = UpdateState.Ready(it) }
+                .onFailure { _update.value = UpdateState.Error(it.message ?: "Download failed") }
+        }
+    }
+
+    fun installUpdate(ctx: Context) {
+        val r = _update.value as? UpdateState.Ready ?: return
+        Updater.install(ctx, r.file)
+    }
+
+    fun dismissUpdate() {
+        if (_update.value !is UpdateState.Downloading) _update.value = UpdateState.Idle
+    }
 
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null

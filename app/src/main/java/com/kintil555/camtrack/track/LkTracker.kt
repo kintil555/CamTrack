@@ -249,7 +249,7 @@ class LkTracker(
      * [rx], [ry] and the mean abs error in [resid]. Fails if the shift is large or the
      * patch no longer matches, so the caller can fall back and re-anchor.
      */
-    fun refine(a: Anchor, cur: Pyramid, x: Float, y: Float): Boolean {
+    fun refine(a: Anchor, cur: Pyramid, x: Float, y: Float, maxShift: Float = REFINE_MAX_SHIFT): Boolean {
         val w = cur.lw[0]
         val h = cur.lh[0]
         val ci = cur.img[0]
@@ -275,7 +275,7 @@ class LkTracker(
             val dvy = (-a.gxy * bx + a.gxx * by) / det
             vx += dvx
             vy += dvy
-            if (hypot(vx, vy) > REFINE_MAX_SHIFT) return false
+            if (hypot(vx, vy) > maxShift) return false
             if (dvx * dvx + dvy * dvy < eps * eps) break
         }
         var sum = 0f

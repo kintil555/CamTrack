@@ -8,7 +8,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/** Grayscale image pyramid (float 0..255). Level 0 is full size. */
+/**
+ * Grayscale image pyramid (float 0..255). Level 0 is full size and lightly pre-blurred
+ * ([1 2 1] separable) so sensor noise does not pull the LK solution around.
+ */
 class Pyramid(private val levels: Int) {
     var w = 0
         private set
@@ -21,6 +24,14 @@ class Pyramid(private val levels: Int) {
     var img: Array<FloatArray> = emptyArray()
         private set
 
+    private var tmp = FloatArray(0)
+    private var row = ByteArray(0)
+    private val hist = IntArray(256)
+
+    /** Estimated sensor noise (std dev, gray levels) of the last frame, before blurring. */
+    var sigma = 0f
+        private set
+
     val levelCount: Int get() = levels
 
     fun ensure(width: Int, height: Int) {
@@ -30,17 +41,78 @@ class Pyramid(private val levels: Int) {
         lw = IntArray(levels) { max(1, width shr it) }
         lh = IntArray(levels) { max(1, height shr it) }
         img = Array(levels) { FloatArray(lw[it] * lh[it]) }
+        tmp = FloatArray(width * height)
+        row = ByteArray(width)
     }
 
-    /** Fill level 0 from a YUV Y plane, then build the coarser levels. */
+    /**
+     * Robust noise level: median of a sparse Laplacian-like response (Immerkaer), so edges and
+     * texture, which are rare, do not inflate it. Used to keep detection off pure noise.
+     */
+    private fun estimateNoise(raw: FloatArray) {
+        hist.fill(0)
+        var cnt = 0
+        var y = 2
+        while (y < h - 2) {
+            var x = 2
+            while (x < w - 2) {
+                val p = y * w + x
+                val r = raw[p - w - 1] - 2f * raw[p - w] + raw[p - w + 1] -
+                    2f * raw[p - 1] + 4f * raw[p] - 2f * raw[p + 1] +
+                    raw[p + w - 1] - 2f * raw[p + w] + raw[p + w + 1]
+                hist[min(255, abs(r).toInt())]++
+                cnt++
+                x += 3
+            }
+            y += 3
+        }
+        var acc = 0
+        var med = 0
+        while (med < 255 && acc + hist[med] < cnt / 2) {
+            acc += hist[med]
+            med++
+        }
+        sigma = (med + 0.5f) / (0.6745f * 6f)
+    }
+
+    /** Fill level 0 from a YUV Y plane, blur it, then build the coarser levels. */
     fun fillFromY(src: ByteBuffer, rowStride: Int, pixelStride: Int) {
+        val raw = tmp
+        if (pixelStride == 1) {
+            val b = src.duplicate()
+            for (y in 0 until h) {
+                b.position(y * rowStride)
+                b.get(row, 0, w)
+                val o = y * w
+                for (x in 0 until w) raw[o + x] = (row[x].toInt() and 0xFF).toFloat()
+            }
+        } else {
+            for (y in 0 until h) {
+                val base = y * rowStride
+                val o = y * w
+                for (x in 0 until w) raw[o + x] = (src.get(base + x * pixelStride).toInt() and 0xFF).toFloat()
+            }
+        }
+        estimateNoise(raw)
+        // Horizontal [1 2 1]/4 in place on tmp, then vertical into level 0.
+        for (y in 0 until h) {
+            val o = y * w
+            var l = raw[o]
+            for (x in 0 until w) {
+                val c = raw[o + x]
+                val r = if (x + 1 < w) raw[o + x + 1] else c
+                raw[o + x] = (l + 2f * c + r) * 0.25f
+                l = c
+            }
+        }
         val d0 = img[0]
         for (y in 0 until h) {
-            val base = y * rowStride
-            val o = y * w
-            for (x in 0 until w) {
-                d0[o + x] = (src.get(base + x * pixelStride).toInt() and 0xFF).toFloat()
-            }
+            val y0 = if (y > 0) y - 1 else 0
+            val y2 = if (y + 1 < h) y + 1 else h - 1
+            val a = y0 * w
+            val b = y * w
+            val c = y2 * w
+            for (x in 0 until w) d0[b + x] = (raw[a + x] + 2f * raw[b + x] + raw[c + x]) * 0.25f
         }
         for (l in 1 until levels) {
             val s = img[l - 1]
@@ -63,7 +135,10 @@ class Pyramid(private val levels: Int) {
     }
 }
 
-/** Pyramidal Lucas-Kanade point tracker plus a Shi-Tomasi corner detector. */
+/**
+ * Pyramidal inverse-compositional Lucas-Kanade tracker plus a Shi-Tomasi detector.
+ * Patches are zero-mean, so auto-exposure / brightness changes do not bias the match.
+ */
 class LkTracker(
     private val win: Int = 7,
     private val maxIter: Int = 20,
@@ -71,99 +146,167 @@ class LkTracker(
 ) {
     private val side = 2 * win + 1
     private val n = side * side
+    private val bs = side + 2
+    private val big = FloatArray(bs * bs)
     private val tmpl = FloatArray(n)
     private val gx = FloatArray(n)
     private val gy = FloatArray(n)
+    private val cp = FloatArray(n)
+    private var hxx = 0f
+    private var hxy = 0f
+    private var hyy = 0f
+    private var contrast = 1f
+    private var minEig = 0f
 
-    /** Result of the last successful [track] call (level 0 pixel coordinates). */
+    /** Result of the last successful [track] / [refine] call (level 0 pixel coordinates). */
     var rx = 0f
         private set
     var ry = 0f
         private set
 
-    /** Mean abs intensity error of the last successful track/refine call. */
+    /** Mean abs zero-mean intensity error of the last successful call. */
     var resid = 0f
         private set
 
-    private fun bil(img: FloatArray, w: Int, h: Int, x: Float, y: Float): Float {
-        val xf = floor(x)
-        val yf = floor(y)
-        val ax = x - xf
-        val ay = y - yf
-        val x0 = xf.toInt().coerceIn(0, w - 1)
-        val y0 = yf.toInt().coerceIn(0, h - 1)
-        val x1 = (xf.toInt() + 1).coerceIn(0, w - 1)
-        val y1 = (yf.toInt() + 1).coerceIn(0, h - 1)
-        val a = img[y0 * w + x0]
-        val b = img[y0 * w + x1]
-        val c = img[y1 * w + x0]
-        val d = img[y1 * w + x1]
-        return (a + (b - a) * ax) * (1f - ay) + (c + (d - c) * ax) * ay
+    /** [resid] relative to the template contrast: ~0.1-0.3 good, >0.6 unreliable. */
+    var rel = 0f
+        private set
+
+    /**
+     * Bilinear (2*half+1)^2 patch centered at (cx, cy). All taps share the same fractional
+     * offset, so the four weights are computed once. False if any tap falls outside.
+     */
+    private fun patch(img: FloatArray, w: Int, h: Int, cx: Float, cy: Float, half: Int, out: FloatArray): Boolean {
+        val xf = floor(cx)
+        val yf = floor(cy)
+        val s = 2 * half + 1
+        val x0 = xf.toInt() - half
+        val y0 = yf.toInt() - half
+        if (x0 < 0 || y0 < 0 || x0 + s >= w || y0 + s >= h) return false
+        val ax = cx - xf
+        val ay = cy - yf
+        val w00 = (1f - ax) * (1f - ay)
+        val w10 = ax * (1f - ay)
+        val w01 = (1f - ax) * ay
+        val w11 = ax * ay
+        var k = 0
+        for (j in 0 until s) {
+            var p = (y0 + j) * w + x0
+            for (i in 0 until s) {
+                out[k++] = img[p] * w00 + img[p + 1] * w10 + img[p + w] * w01 + img[p + w + 1] * w11
+                p++
+            }
+        }
+        return true
+    }
+
+    /** Fill [tmpl], [gx], [gy], Hessian, [contrast], [minEig] from [img] at (x, y). */
+    private fun buildTemplate(img: FloatArray, w: Int, h: Int, x: Float, y: Float): Boolean {
+        if (!patch(img, w, h, x, y, win + 1, big)) return false
+        var mean = 0f
+        for (j in 0 until side) {
+            val r = (j + 1) * bs + 1
+            for (i in 0 until side) mean += big[r + i]
+        }
+        mean /= n
+        var a = 0f
+        var b = 0f
+        var c = 0f
+        var ctr = 0f
+        var k = 0
+        for (j in 0 until side) {
+            val r = (j + 1) * bs + 1
+            for (i in 0 until side) {
+                val p = r + i
+                val dx = (big[p + 1] - big[p - 1]) * 0.5f
+                val dy = (big[p + bs] - big[p - bs]) * 0.5f
+                val t = big[p] - mean
+                tmpl[k] = t
+                gx[k] = dx
+                gy[k] = dy
+                a += dx * dx
+                b += dx * dy
+                c += dy * dy
+                ctr += abs(t)
+                k++
+            }
+        }
+        hxx = a
+        hxy = b
+        hyy = c
+        contrast = max(ctr / n, 4f)
+        minEig = ((a + c) - sqrt((a - c) * (a - c) + 4f * b * b)) * 0.5f / n
+        return true
+    }
+
+    /** Zero-mean mean-abs error of the current template against [ci] at (cx, cy); -1 if outside. */
+    private fun errorAt(ci: FloatArray, w: Int, h: Int, cx: Float, cy: Float): Float {
+        if (!patch(ci, w, h, cx, cy, win, cp)) return -1f
+        var mc = 0f
+        for (k in 0 until n) mc += cp[k]
+        mc /= n
+        var sum = 0f
+        for (k in 0 until n) sum += abs(tmpl[k] - (cp[k] - mc))
+        return sum / n
     }
 
     /** Track point (x, y) from [prev] to [cur]. Returns false if tracking failed. */
     fun track(prev: Pyramid, cur: Pyramid, x: Float, y: Float, gx0: Float = 0f, gy0: Float = 0f): Boolean {
-        // Initial guess (level 0 px) is scaled down to the coarsest level.
         val top = (1 shl (prev.levelCount - 1)).toFloat()
         var vx = gx0 / top
         var vy = gy0 / top
+        var lastRel = 0f
+        var lastResid = 0f
         for (l in prev.levelCount - 1 downTo 0) {
             val s = (1 shl l).toFloat()
             val ux = x / s
             val uy = y / s
             val w = prev.lw[l]
             val h = prev.lh[l]
-            val pi = prev.img[l]
             val ci = cur.img[l]
-
-            var gxx = 0f
-            var gxy = 0f
-            var gyy = 0f
-            var k = 0
-            for (j in -win..win) {
-                for (i in -win..win) {
-                    val px = ux + i
-                    val py = uy + j
-                    val dx = (bil(pi, w, h, px + 1f, py) - bil(pi, w, h, px - 1f, py)) * 0.5f
-                    val dy = (bil(pi, w, h, px, py + 1f) - bil(pi, w, h, px, py - 1f)) * 0.5f
-                    tmpl[k] = bil(pi, w, h, px, py)
-                    gx[k] = dx
-                    gy[k] = dy
-                    gxx += dx * dx
-                    gxy += dx * dy
-                    gyy += dy * dy
-                    k++
-                }
+            // Near the border a coarse level may not hold a full patch: skip it, finer levels recover.
+            if (!buildTemplate(prev.img[l], w, h, ux, uy)) {
+                if (l == 0) return false
+                vx *= 2f
+                vy *= 2f
+                continue
             }
-            val det = gxx * gyy - gxy * gxy
-            val minEig = ((gxx + gyy) - sqrt((gxx - gyy) * (gxx - gyy) + 4f * gxy * gxy)) * 0.5f / n
             if (l == 0 && minEig < MIN_EIG_TRACK) return false
-
+            val det = hxx * hyy - hxy * hxy
             if (det > 1e-3f) {
-                for (it in 0 until maxIter) {
+                var it = 0
+                while (it < maxIter) {
                     val cx = ux + vx
                     val cy = uy + vy
-                    if (cx < 0f || cy < 0f || cx > w - 1 || cy > h - 1) return false
+                    if (!patch(ci, w, h, cx, cy, win, cp)) {
+                        if (l == 0) return false
+                        break
+                    }
+                    var mc = 0f
+                    for (k in 0 until n) mc += cp[k]
+                    mc /= n
                     var bx = 0f
                     var by = 0f
-                    k = 0
-                    for (j in -win..win) {
-                        for (i in -win..win) {
-                            val e = tmpl[k] - bil(ci, w, h, cx + i, cy + j)
-                            bx += gx[k] * e
-                            by += gy[k] * e
-                            k++
-                        }
+                    for (k in 0 until n) {
+                        val e = tmpl[k] - (cp[k] - mc)
+                        bx += gx[k] * e
+                        by += gy[k] * e
                     }
-                    val dvx = (gyy * bx - gxy * by) / det
-                    val dvy = (-gxy * bx + gxx * by) / det
+                    val dvx = (hyy * bx - hxy * by) / det
+                    val dvy = (-hxy * bx + hxx * by) / det
+                    if (dvx != dvx || dvy != dvy) return false
                     vx += dvx
                     vy += dvy
                     if (dvx * dvx + dvy * dvy < eps * eps) break
+                    it++
                 }
             }
-            if (l == 0) resid = meanAbsErr(ci, w, h, ux + vx, uy + vy)
-            if (l > 0) {
+            if (l == 0) {
+                val e = errorAt(ci, w, h, ux + vx, uy + vy)
+                if (e < 0f) return false
+                lastResid = e
+                lastRel = e / contrast
+            } else {
                 vx *= 2f
                 vy *= 2f
             }
@@ -173,6 +316,8 @@ class LkTracker(
         if (nx < 4f || ny < 4f || nx > prev.w - 5f || ny > prev.h - 5f) return false
         rx = nx
         ry = ny
+        resid = lastResid
+        rel = lastRel
         return true
     }
 
@@ -192,11 +337,13 @@ class LkTracker(
         val nx = rx
         val ny = ry
         val fwdResid = resid
+        val fwdRel = rel
         if (!track(cur, prev, nx, ny, x - nx, y - ny)) return false
         if (hypot(rx - x, ry - y) > FB_MAX_ERR) return false
         rx = nx
         ry = ny
         resid = fwdResid
+        rel = fwdRel
         return true
     }
 
@@ -208,46 +355,21 @@ class LkTracker(
         val gxx: Float,
         val gxy: Float,
         val gyy: Float,
+        val contrast: Float,
     )
 
     /** Capture an [Anchor] at (x, y) of level 0, or null when the patch is too flat to lock on. */
     fun makeAnchor(pyr: Pyramid, x: Float, y: Float): Anchor? {
-        val w = pyr.lw[0]
-        val h = pyr.lh[0]
-        if (x < win + 2f || y < win + 2f || x > w - win - 3f || y > h - win - 3f) return null
-        val img = pyr.img[0]
-        val t = FloatArray(n)
-        val ax = FloatArray(n)
-        val ay = FloatArray(n)
-        var gxx = 0f
-        var gxy = 0f
-        var gyy = 0f
-        var k = 0
-        for (j in -win..win) {
-            for (i in -win..win) {
-                val px = x + i
-                val py = y + j
-                val dx = (bil(img, w, h, px + 1f, py) - bil(img, w, h, px - 1f, py)) * 0.5f
-                val dy = (bil(img, w, h, px, py + 1f) - bil(img, w, h, px, py - 1f)) * 0.5f
-                t[k] = bil(img, w, h, px, py)
-                ax[k] = dx
-                ay[k] = dy
-                gxx += dx * dx
-                gxy += dx * dy
-                gyy += dy * dy
-                k++
-            }
-        }
-        val det = gxx * gyy - gxy * gxy
-        val minEig = ((gxx + gyy) - sqrt((gxx - gyy) * (gxx - gyy) + 4f * gxy * gxy)) * 0.5f / n
+        if (!buildTemplate(pyr.img[0], pyr.lw[0], pyr.lh[0], x, y)) return null
+        val det = hxx * hyy - hxy * hxy
         if (det <= 1e-3f || minEig < MIN_EIG_TRACK) return null
-        return Anchor(t, ax, ay, gxx, gxy, gyy)
+        return Anchor(tmpl.copyOf(), gx.copyOf(), gy.copyOf(), hxx, hxy, hyy, contrast)
     }
 
     /**
      * Refine (x, y) on [cur] level 0 against the stored [a]. On success the result is in
-     * [rx], [ry] and the mean abs error in [resid]. Fails if the shift is large or the
-     * patch no longer matches, so the caller can fall back and re-anchor.
+     * [rx], [ry], with [resid] / [rel]. Fails if the shift is large or the patch no longer
+     * matches, so the caller can fall back and re-anchor.
      */
     fun refine(a: Anchor, cur: Pyramid, x: Float, y: Float, maxShift: Float = REFINE_MAX_SHIFT): Boolean {
         val w = cur.lw[0]
@@ -257,51 +379,36 @@ class LkTracker(
         var vx = 0f
         var vy = 0f
         for (it in 0 until REFINE_ITER) {
-            val cx = x + vx
-            val cy = y + vy
-            if (cx < win + 1f || cy < win + 1f || cx > w - win - 2f || cy > h - win - 2f) return false
+            if (!patch(ci, w, h, x + vx, y + vy, win, cp)) return false
+            var mc = 0f
+            for (k in 0 until n) mc += cp[k]
+            mc /= n
             var bx = 0f
             var by = 0f
-            var k = 0
-            for (j in -win..win) {
-                for (i in -win..win) {
-                    val e = a.tmpl[k] - bil(ci, w, h, cx + i, cy + j)
-                    bx += a.gx[k] * e
-                    by += a.gy[k] * e
-                    k++
-                }
+            for (k in 0 until n) {
+                val e = a.tmpl[k] - (cp[k] - mc)
+                bx += a.gx[k] * e
+                by += a.gy[k] * e
             }
             val dvx = (a.gyy * bx - a.gxy * by) / det
             val dvy = (-a.gxy * bx + a.gxx * by) / det
+            if (dvx != dvx || dvy != dvy) return false
             vx += dvx
             vy += dvy
             if (hypot(vx, vy) > maxShift) return false
             if (dvx * dvx + dvy * dvy < eps * eps) break
         }
+        if (!patch(ci, w, h, x + vx, y + vy, win, cp)) return false
+        var mc = 0f
+        for (k in 0 until n) mc += cp[k]
+        mc /= n
         var sum = 0f
-        var k = 0
-        for (j in -win..win) {
-            for (i in -win..win) {
-                sum += abs(a.tmpl[k] - bil(ci, w, h, x + vx + i, y + vy + j))
-                k++
-            }
-        }
+        for (k in 0 until n) sum += abs(a.tmpl[k] - (cp[k] - mc))
         resid = sum / n
+        rel = resid / a.contrast
         rx = x + vx
         ry = y + vy
         return true
-    }
-
-    private fun meanAbsErr(ci: FloatArray, w: Int, h: Int, cx: Float, cy: Float): Float {
-        var sum = 0f
-        var k = 0
-        for (j in -win..win) {
-            for (i in -win..win) {
-                sum += abs(tmpl[k] - bil(ci, w, h, cx + i, cy + j))
-                k++
-            }
-        }
-        return sum / n
     }
 
     /**
@@ -355,7 +462,9 @@ class LkTracker(
             y += step
         }
 
-        val thr = max(MIN_EIG_DETECT, 0.02f * maxScore)
+        // Blur gain on noise std is 0.375; keep corners well above the noise structure tensor.
+        val noiseEig = (0.375f * pyr.sigma) * (0.375f * pyr.sigma)
+        val thr = max(max(MIN_EIG_DETECT, 0.02f * maxScore), NOISE_K * noiseEig)
         val order = (0 until cw * ch).filter { bestScore[it] >= thr }.sortedByDescending { bestScore[it] }
         val out = ArrayList<Float>()
         val minDist2 = MIN_DIST * MIN_DIST
@@ -393,9 +502,10 @@ class LkTracker(
     }
 
     private companion object {
-        const val MIN_EIG_TRACK = 2f
-        const val MIN_EIG_DETECT = 15f
+        const val MIN_EIG_TRACK = 1.5f
+        const val MIN_EIG_DETECT = 10f
         const val MIN_DIST = 20f
+        const val NOISE_K = 8f
         const val FB_MAX_ERR = 1.0f
         const val REFINE_ITER = 10
         const val REFINE_MAX_SHIFT = 2f

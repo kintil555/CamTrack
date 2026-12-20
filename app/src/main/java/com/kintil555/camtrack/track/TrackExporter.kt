@@ -17,8 +17,9 @@ object TrackExporter {
         val portrait = orientation == "portrait"
         val sb = StringBuilder(s.tracks.sumOf { it.n } * 24 + 256)
         val g = s.geometry
-        val v2 = g != null && s.rotT.isNotEmpty()
-        sb.append("{\"format\":\"camtrack\",\"version\":").append(if (v2) 2 else 1)
+        val v3 = s.poseT.isNotEmpty()
+        val v2 = !v3 && g != null && s.rotT.isNotEmpty()
+        sb.append("{\"format\":\"camtrack\",\"version\":").append(if (v3) 3 else if (v2) 2 else 1)
         sb.append(",\"video\":").append(if (video == null) "null" else "\"$video\"")
         sb.append(",\"orientation\":\"").append(orientation).append('"')
         sb.append(",\"aspect_w\":").append(if (portrait) 9 else 16)
@@ -26,7 +27,14 @@ object TrackExporter {
         sb.append(",\"fps\":").append(r(s.fps))
         sb.append(",\"duration\":").append(r(s.duration))
         sb.append(",\"frames\":").append(s.frames)
-        if (v2 && g != null) {
+        if (v3) {
+            sb.append(",\"camera\":{\"hfov\":").append(r(s.fovH)).append(",\"vfov\":").append(r(s.fovV)).append('}')
+            sb.append(",\"pose\":{\"t\":[")
+            for (i in s.poseT.indices) { if (i > 0) sb.append(','); sb.append(r(s.poseT[i])) }
+            sb.append("],\"p\":[")
+            for (i in s.poseV.indices) { if (i > 0) sb.append(','); sb.append(r(s.poseV[i])) }
+            sb.append("]}")
+        } else if (v2 && g != null) {
             sb.append(",\"camera\":{\"focal_mm\":").append(r(g.focalMm))
             sb.append(",\"sensor_long_mm\":").append(r(g.sensorLongMm))
             sb.append(",\"sensor_short_mm\":").append(r(g.sensorShortMm)).append('}')

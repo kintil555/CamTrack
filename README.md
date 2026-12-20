@@ -25,7 +25,8 @@ Local: Android Studio, or `gradle assembleDebug` (JDK 17, Gradle 8.13).
 
 ## Sensor fusion (v2 JSON)
 
-The engine fuses the gyro/accelerometer orientation with the image: the gyro predicts each pin's motion (K·R·K⁻¹) to seed Lucas-Kanade, and keeps pins on track through blur. It is only trusted while it agrees with the measured image motion. Each frame's camera orientation and the lens data are saved in the JSON (`camera`, `rotation`: world<-camera quaternions w,x,y,z, upright image axes, world z-up) and the Blender add-on keys a camera from them. Position (translation) still comes from Blender's solve; true on-device position needs ARCore.
+The engine fuses the gyro/accelerometer orientation with the image: the gyro predicts each pin's motion (K·R·K⁻¹) to seed Lucas-Kanade, and keeps pins on track through blur. It is only trusted while it agrees with the measured image motion. Each frame's camera orientation and the lens data are saved in the JSON (`camera`, `rotation`: world<-camera quaternions w,x,y,z, upright image axes, world z-up) and the Blender add-on keys a camera from them. 
+On devices with ARCore (Google Play Services for AR) the app uses it instead of CameraX: ARCore's visual-inertial odometry gives a full camera pose (position + rotation) every frame, the picture is rendered and recorded from the same frames, and the JSON is version 3 (`camera.hfov/vfov` in radians of the recorded frame, `pose.t` and `pose.p` = tx,ty,tz,qx,qy,qz,qw per frame, world y-up, origin = where the session started). The Blender add-on keys a camera with that pose, so there is nothing to solve. Without ARCore the app falls back to CameraX + gyro (version 2, rotation only).
 
 ## JSON format
 

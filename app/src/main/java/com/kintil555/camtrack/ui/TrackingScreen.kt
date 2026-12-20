@@ -110,7 +110,7 @@ fun TrackingScreen(vm: CamTrackViewModel, ui: UiState, snack: SnackbarHostState,
     BackHandler { if (!ui.recording) onClose() }
 
     val landscape = ui.orientation == Orientation.Landscape
-    val frameRatio = if (landscape) 16f / 9f else 9f / 16f
+    val frameRatio = if (ui.ar) 0f else if (landscape) 16f / 9f else 9f / 16f
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val short = minOf(maxWidth, maxHeight)
@@ -364,6 +364,7 @@ private fun RecordButton(recording: Boolean, size: Dp, onClick: () -> Unit) {
 
 /** Where the camera frame sits inside the view when it is scaled to fill (center-crop). */
 private fun frameRect(sw: Float, sh: Float, ratio: Float): Rect {
+    if (ratio <= 0f) return Rect(0f, 0f, sw, sh) // AR: the video is the view
     val fw: Float
     val fh: Float
     if (sw / sh > ratio) {

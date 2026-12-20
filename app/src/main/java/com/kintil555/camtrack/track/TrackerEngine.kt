@@ -56,7 +56,46 @@ class SessionSnapshot(
     val rotT: FloatArray = FloatArray(0),
     val rotQ: FloatArray = FloatArray(0),
     val geometry: CameraGeometry? = null,
+    /** ARCore: display-oriented camera pose per frame, 7 floats each (tx,ty,tz,qx,qy,qz,qw), world y-up. */
+    val poseT: FloatArray = FloatArray(0),
+    val poseV: FloatArray = FloatArray(0),
+    val fovH: Float = 0f, // radians, of the recorded (upright) video frame
+    val fovV: Float = 0f,
 )
+
+/** Conversion between analysis-image pixels and upright video coordinates (0..1, origin top-left). */
+interface UprightMap {
+    fun toUp(x: Float, y: Float, out: FloatArray)
+    fun fromUp(u: Float, v: Float, out: FloatArray)
+}
+
+class RotMap : UprightMap {
+    private var w = 1
+    private var h = 1
+    private var rot = 0
+    fun set(w: Int, h: Int, rot: Int) {
+        this.w = w; this.h = h; this.rot = rot
+    }
+    override fun toUp(x: Float, y: Float, out: FloatArray) {
+        val (u, v) = TrackerEngine.toUpright(x, y, w, h, rot)
+        out[0] = u; out[1] = v
+    }
+    override fun fromUp(u: Float, v: Float, out: FloatArray) {
+        val (x, y) = TrackerEngine.fromUpright(u, v, w, h, rot)
+        out[0] = x; out[1] = y
+    }
+}
+
+/** Per-frame ARCore data handed to the engine. */
+class ArMeta {
+    var tracking = false
+    val q = FloatArray(4) // sensor-frame camera orientation x,y,z,w (OpenGL camera axes)
+    val disp = FloatArray(7) // display-oriented pose: tx,ty,tz,qx,qy,qz,qw
+    var fx = 1f
+    var fy = 1f
+    var cx = 0f
+    var cy = 0f
+}
 
 class TrackerEngine : ImageAnalysis.Analyzer {
 
@@ -125,6 +164,16 @@ class TrackerEngine : ImageAnalysis.Analyzer {
     private var rotT = FloatArray(256)
     private var rotQ = FloatArray(1024)
     private var rotN = 0
+    private val rotMap = RotMap()
+    private val uv = FloatArray(2)
+    private var pcx = 0f
+    private var pcy = 0f
+    private var curMeta: ArMeta? = null
+    private var poseT = FloatArray(256)
+    private var poseV = FloatArray(256 * 7)
+    private var poseN = 0
+    @Volatile var fovH = 0f
+    @Volatile var fovV = 0f
 
     // Global (camera) motion: similarity q = a*p + b, a = ar + i*ai. m* = this step, l* = last step.
     private var mAr = 1f
@@ -180,6 +229,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
             recFrames = 0
             recSeconds = 0f
             rotN = 0
+            poseN = 0
             recordPending = true
             recording = true
         }
@@ -200,6 +250,10 @@ class TrackerEngine : ImageAnalysis.Analyzer {
                 rotT.copyOf(rotN),
                 rotQ.copyOf(rotN * 4),
                 geom,
+                poseT.copyOf(poseN),
+                poseV.copyOf(poseN * 7),
+                fovH,
+                fovV,
             )
         }
     }
@@ -241,11 +295,31 @@ class TrackerEngine : ImageAnalysis.Analyzer {
     }
 
     private fun process(image: ImageProxy) {
-        val w = image.width
-        val h = image.height
-        val rot = image.imageInfo.rotationDegrees
-        val ts = image.imageInfo.timestamp
         val plane = image.planes[0]
+        val rot = image.imageInfo.rotationDegrees
+        rotMap.set(image.width, image.height, rot)
+        core(plane.buffer, plane.rowStride, plane.pixelStride, image.width, image.height, rot,
+            image.imageInfo.timestamp, rotMap, null)
+    }
+
+    /** ARCore path: [img] is the CPU YUV image; [map] converts image px <-> upright video coords. */
+    fun processAr(img: android.media.Image, ts: Long, map: UprightMap, meta: ArMeta) {
+        val plane = img.planes[0]
+        core(plane.buffer, plane.rowStride, plane.pixelStride, img.width, img.height, 0, ts, map, meta)
+    }
+
+    private fun core(
+        buf: java.nio.ByteBuffer,
+        rowStride: Int,
+        pixelStride: Int,
+        w: Int,
+        h: Int,
+        rot: Int,
+        ts: Long,
+        map: UprightMap,
+        meta: ArMeta?,
+    ) {
+        curMeta = meta
 
         if (w != lastW || h != lastH || rot != lastRot) {
             lastW = w
@@ -260,7 +334,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         }
         prev.ensure(w, h)
         cur.ensure(w, h)
-        cur.fillFromY(plane.buffer, plane.rowStride, plane.pixelStride)
+        cur.fillFromY(buf, rowStride, pixelStride)
 
         if (lastTs != 0L && ts > lastTs) {
             val inst = 1e9f / (ts - lastTs)
@@ -268,8 +342,8 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         }
         lastTs = ts
 
-        drainCommands(w, h, rot)
-        updateRotation(ts, w)
+        drainCommands(w, h, map)
+        updateRotation(ts, w, h)
 
         val dt = if (prevTsForDt != 0L && ts > prevTsForDt) (ts - prevTsForDt) / 1e9f else 1f / 30f
         prevTsForDt = ts
@@ -297,8 +371,12 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         // Display and recording both use the anchored position of this exact frame: no filter
         // lag, so a pin stays glued to its feature. Velocity only leads the overlay.
         val upright = pins.map { p ->
-            val (u, v) = toUpright(p.x, p.y, w, h, rot)
-            val (u2, v2) = toUpright(p.x + p.sx * VEL_PROBE, p.y + p.sy * VEL_PROBE, w, h, rot)
+            map.toUp(p.x, p.y, uv)
+            val u = uv[0]
+            val v = uv[1]
+            map.toUp(p.x + p.sx * VEL_PROBE, p.y + p.sy * VEL_PROBE, uv)
+            val u2 = uv[0]
+            val v2 = uv[1]
             p.age++
             Pin(p.id, u, v, (u2 - u) / VEL_PROBE, (v2 - v) / VEL_PROBE, p.age)
         }
@@ -314,10 +392,10 @@ class TrackerEngine : ImageAnalysis.Analyzer {
                 val t = (ts - t0) / 1e9f
                 for (p in pins) {
                     if (p.lost > 0) continue // predicted, not measured: leave a gap
-                    val (u, v) = toUpright(p.x, p.y, w, h, rot)
-                    session.getOrPut(p.id) { TrackData(p.id) }.add(t, u, v)
+                    map.toUp(p.x, p.y, uv)
+                    session.getOrPut(p.id) { TrackData(p.id) }.add(t, uv[0], uv[1])
                 }
-                if (curRotOk) recordRotation(t, rot)
+                if (meta != null) recordPose(t, meta) else if (curRotOk) recordRotation(t, rot)
                 recFrames++
                 recSeconds = t
             }
@@ -336,17 +414,35 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         frameIdx++
     }
 
-    /** Camera (buffer axes) -> world rotation for this frame, and the rotation since the last frame. */
-    private fun updateRotation(ts: Long, w: Int) {
+    /** Camera (image axes) -> world rotation for this frame, and the rotation since the last frame. */
+    private fun updateRotation(ts: Long, w: Int, h: Int) {
         relOk = false
         curRotOk = false
-        val g = geom
-        val m = motion
-        if (g == null || m == null || !m.quatAt(ts, qTmp)) return
-        Rot.quatToMat(qTmp, rwd)
-        Rot.mulBT(rwd, g.devToCam, rCur)
+        val mt = curMeta
+        if (mt != null) {
+            // ARCore: visual-inertial pose. GL camera axes (x right, y up, z back) -> image axes (x right, y down, z fwd).
+            if (!mt.tracking) return
+            qTmp[0] = mt.q[3]; qTmp[1] = mt.q[0]; qTmp[2] = mt.q[1]; qTmp[3] = mt.q[2]
+            Rot.quatToMat(qTmp, rwd)
+            for (i in 0..2) {
+                rCur[i * 3] = rwd[i * 3]
+                rCur[i * 3 + 1] = -rwd[i * 3 + 1]
+                rCur[i * 3 + 2] = -rwd[i * 3 + 2]
+            }
+            fpx = mt.fx
+            pcx = mt.cx
+            pcy = mt.cy
+        } else {
+            val g = geom
+            val m = motion
+            if (g == null || m == null || !m.quatAt(ts, qTmp)) return
+            Rot.quatToMat(qTmp, rwd)
+            Rot.mulBT(rwd, g.devToCam, rCur)
+            fpx = g.focalPx(w)
+            pcx = w * 0.5f
+            pcy = h * 0.5f
+        }
         curRotOk = true
-        fpx = g.focalPx(w)
         if (havePrev && prevRotOk) {
             Rot.mulAT(rCur, rPrev, relRot)
             relOk = true
@@ -355,8 +451,8 @@ class TrackerEngine : ImageAnalysis.Analyzer {
 
     /** Pure-rotation image motion K * R * K^-1 from the previous frame to this one. Result in [pr]. */
     private fun gyroPredict(x: Float, y: Float, w: Int, h: Int): Boolean {
-        val cx = w * 0.5f
-        val cy = h * 0.5f
+        val cx = pcx
+        val cy = pcy
         val rx = (x - cx) / fpx
         val ry = (y - cy) / fpx
         val r = relRot
@@ -421,6 +517,24 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         rotT[rotN] = t
         System.arraycopy(qUp, 0, rotQ, rotN * 4, 4)
         rotN++
+    }
+
+    /** Stores ARCore's display-oriented camera pose (position + rotation) for this frame. */
+    private fun recordPose(t: Float, m: ArMeta) {
+        if (!m.tracking) return
+        if (poseN == poseT.size) {
+            poseT = poseT.copyOf(poseN * 2)
+            poseV = poseV.copyOf(poseN * 14)
+        }
+        val o = poseN * 7
+        System.arraycopy(m.disp, 0, poseV, o, 7)
+        if (poseN > 0) {
+            val q = (poseN - 1) * 7 + 3
+            val dot = poseV[q] * poseV[o + 3] + poseV[q + 1] * poseV[o + 4] + poseV[q + 2] * poseV[o + 5] + poseV[q + 3] * poseV[o + 6]
+            if (dot < 0f) for (i in 3..6) poseV[o + i] = -poseV[o + i]
+        }
+        poseT[poseN] = t
+        poseN++
     }
 
     private fun newPin(x: Float, y: Float): P {
@@ -647,12 +761,14 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         return true
     }
 
-    private fun drainCommands(w: Int, h: Int, rot: Int) {
+    private fun drainCommands(w: Int, h: Int, map: UprightMap) {
         while (true) {
             when (val c = cmds.poll() ?: return) {
                 Cmd.Clear -> pins.clear()
                 is Cmd.Tap -> {
-                    val (bx, by) = fromUpright(c.u, c.v, w, h, rot)
+                    map.fromUp(c.u, c.v, uv)
+                    val bx = uv[0]
+                    val by = uv[1]
                     val radius = 0.05f * w
                     val hit = pins.minByOrNull { hypot(it.x - bx, it.y - by) }
                     if (hit != null && hypot(hit.x - bx, hit.y - by) <= radius) {

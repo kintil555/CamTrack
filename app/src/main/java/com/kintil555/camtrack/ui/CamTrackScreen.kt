@@ -44,6 +44,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Session
 import com.kintil555.camtrack.BuildConfig
 import com.kintil555.camtrack.track.AddonExporter
 import com.kintil555.camtrack.track.TrackExporter
@@ -147,6 +149,34 @@ private fun UpdateDialog(vm: CamTrackViewModel, state: UpdateState) {
 
 @Composable
 internal fun CameraLayer(vm: CamTrackViewModel, orientation: Orientation, modifier: Modifier) {
+    val ctx = LocalContext.current
+    // ARCore (visual-inertial pose) when available, CameraX tracking-only otherwise.
+    var mode by remember { mutableStateOf<Any?>(null) } // null = deciding, Session = AR, false = CameraX
+    LaunchedEffect(Unit) {
+        var s: Session? = null
+        for (i in 0 until 6) {
+            val av = runCatching { ArCoreApk.getInstance().checkAvailability(ctx) }.getOrNull()
+            if (av != null && av.isTransient) {
+                kotlinx.coroutines.delay(200)
+                continue
+            }
+            if (av == ArCoreApk.Availability.SUPPORTED_NOT_INSTALLED || av == ArCoreApk.Availability.SUPPORTED_APK_TOO_OLD) {
+                runCatching { ArCoreApk.getInstance().requestInstall(ctx as ComponentActivity, true) }
+            }
+            s = createArSession(ctx)
+            break
+        }
+        mode = s ?: false
+    }
+    when (val m = mode) {
+        is Session -> ArLayer(vm, m, modifier)
+        false -> CameraXLayer(vm, orientation, modifier)
+        else -> Unit
+    }
+}
+
+@Composable
+private fun CameraXLayer(vm: CamTrackViewModel, orientation: Orientation, modifier: Modifier) {
     val ctx = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val view = remember {

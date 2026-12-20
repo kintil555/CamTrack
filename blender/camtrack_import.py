@@ -1,7 +1,7 @@
 bl_info = {
     "name": "CamTrack Import",
     "author": "kintil555",
-    "version": (1, 2, 0),
+    "version": (1, 3, 0),
     "blender": (4, 2, 0),
     "location": "Movie Clip Editor > Sidebar > CamTrack",
     "description": "Import 2D tracks recorded by the CamTrack Android app as Blender motion tracking markers",
@@ -13,7 +13,7 @@ import json
 import math
 
 import bpy
-from mathutils import Matrix, Quaternion
+from mathutils import Matrix, Quaternion, Vector
 from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
@@ -152,6 +152,63 @@ def _slerp_at(ts, qs, t):
     return qs[i - 1].slerp(qs[i], (t - ts[i - 1]) / span)
 
 
+def _pose_at(ts, locs, qs, t):
+    i = bisect.bisect_right(ts, t)
+    if i <= 0:
+        return locs[0].copy(), qs[0].copy()
+    if i >= len(ts):
+        return locs[-1].copy(), qs[-1].copy()
+    span = ts[i] - ts[i - 1]
+    if span <= 0:
+        return locs[i - 1].copy(), qs[i - 1].copy()
+    k = (t - ts[i - 1]) / span
+    return locs[i - 1].lerp(locs[i], k), qs[i - 1].slerp(qs[i], k)
+
+
+def import_pose_camera(context, clip, data, offset=0, fps_override=0.0):
+    """Key a camera with the full ARCore pose (position + rotation), json version 3.
+
+    ARCore world is y-up (gravity aligned) and its camera looks down -Z with +Y up, same as a
+    Blender camera, so only the world needs turning 90 degrees about X to become z-up.
+    """
+    pose, cam = data.get("pose"), data.get("camera")
+    if not pose or not cam or not pose.get("t"):
+        return None
+    fps = resolve_fps(clip, data, fps_override)
+    ts, flat = pose["t"], pose["p"]
+    rx = Matrix.Rotation(math.radians(90.0), 3, "X")
+    rxq = rx.to_quaternion()
+    locs, qs = [], []
+    for i in range(len(ts)):
+        tx, ty, tz, qx, qy, qz, qw = flat[7 * i:7 * i + 7]
+        locs.append(rx @ Vector((tx, ty, tz)))
+        q = rxq @ Quaternion((qw, qx, qy, qz))
+        if qs and qs[-1].dot(q) < 0:
+            q.negate()
+        qs.append(q)
+
+    cd = bpy.data.cameras.new("CamTrack")
+    cd.sensor_fit = "HORIZONTAL"
+    cd.sensor_width = 36.0
+    hfov = float(cam.get("hfov") or 0.0)
+    if hfov > 0.01:
+        cd.lens = 18.0 / math.tan(hfov / 2.0)
+    obj = bpy.data.objects.new("CamTrack_Camera", cd)
+    context.scene.collection.objects.link(obj)
+    context.scene.camera = obj
+    obj.rotation_mode = "QUATERNION"
+    f0 = int(math.ceil(ts[0] * fps - 1e-6))
+    f1 = int(math.floor(ts[-1] * fps + 1e-6))
+    for f in range(f0, f1 + 1):
+        loc, q = _pose_at(ts, locs, qs, f / fps)
+        obj.location = loc
+        obj.rotation_quaternion = q
+        fr = 1 + f + offset
+        obj.keyframe_insert("location", frame=fr)
+        obj.keyframe_insert("rotation_quaternion", frame=fr)
+    return obj
+
+
 def import_camera(context, clip, data, offset=0, fps_override=0.0):
     """Keyframe a camera with the phone's real orientation (gyro fusion, v2 files only).
 
@@ -272,8 +329,11 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
         if self.refine_focal:
             refine_intrinsics(clip)
         msg = "Imported %d tracks @ %.3f fps" % (n, resolve_fps(clip, data, self.fps_override))
-        if self.import_rotation and import_camera(context, clip, data, self.offset, self.fps_override):
-            msg += ", camera rotation keyed"
+        if self.import_rotation:
+            if import_pose_camera(context, clip, data, self.offset, self.fps_override):
+                msg += ", camera position+rotation keyed (ARCore)"
+            elif import_camera(context, clip, data, self.offset, self.fps_override):
+                msg += ", camera rotation keyed"
 
         if self.solve and n >= 8:
             keys = pick_keyframes(clip, self.key_gap)

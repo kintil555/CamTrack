@@ -45,6 +45,7 @@ data class UiState(
     val message: String? = null,
     val messageIsAddon: Boolean = false,
     val addonUri: Uri? = null,
+    val ar: Boolean = false,
 )
 
 class CamTrackViewModel : ViewModel() {
@@ -132,6 +133,13 @@ class CamTrackViewModel : ViewModel() {
     private var currentName = ""
     private var currentOrientation = Orientation.Portrait
 
+    private var ar: VideoSink? = null
+
+    fun setAr(s: VideoSink?) {
+        ar = s
+        _ui.update { it.copy(ar = s != null, videoOk = s != null || videoCapture != null) }
+    }
+
     fun setVideoCapture(vc: VideoCapture<Recorder>?) {
         videoCapture = vc
         _ui.update { it.copy(videoOk = vc != null) }
@@ -175,6 +183,12 @@ class CamTrackViewModel : ViewModel() {
 
     fun toggleRecord(ctx: Context) {
         if (_ui.value.recording) {
+            val a = ar
+            if (a != null) {
+                val app = ctx.applicationContext
+                a.stop { uri -> finish(app, uri) }
+                return
+            }
             val r = recording
             if (r != null) r.stop() else finish(ctx.applicationContext, null)
             return
@@ -184,6 +198,11 @@ class CamTrackViewModel : ViewModel() {
         currentOrientation = _ui.value.orientation
         _ui.update { it.copy(recording = true, lastVideo = null, lastJson = null) }
 
+        val a = ar
+        if (a != null) {
+            a.start(currentName)
+            return
+        }
         val vc = videoCapture
         if (vc == null) {
             engine.beginRecording()

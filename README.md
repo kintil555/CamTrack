@@ -28,6 +28,82 @@ Coordinates are normalized, so the JSON also fits a higher-quality copy of the s
 If markers lag the video, use **Frame offset**. If they drift over time, set **Clip FPS** (default: detected from the clip).
 Markers are interpolated with a cubic curve, one per video frame, so the pins stay smooth even when the phone analysed fewer frames than the video has.
 
+# Translate ID
+
+# CamTrack
+
+Aplikasi Android (Kotlin, Jetpack Compose, Material 3, CameraX) untuk melacak pergerakan kamera genggam menggunakan pin dan mengekspor track 2D ke Blender Movie Clip Editor.
+
+## Alur Penggunaan
+
+1. Buka aplikasi. Pilih **Portrait (Potret)** atau **Landscape (Lanskap)**. Orientasi akan terkunci selama perekaman.
+2. Pin akan muncul secara otomatis (menggunakan deteksi sudut Shi-Tomasi dan pelacakan pyramidal Lucas-Kanade).
+   - Ketuk video untuk menambahkan pin.
+   - Ketuk pin untuk menghapusnya.
+   - Atur jumlah maksimal pin melalui **Max pins**.
+3. Tekan tombol merah untuk mulai merekam. Tekan kembali untuk menghentikan perekaman.
+   - Video: `Movies/CamTrack/CamTrack_<time>.mp4`
+   - Track: `Download/CamTrack/CamTrack_<time>.json`
+4. **Bagikan** kedua file tersebut ke PC.
+5. Di Blender, buka aplikasi dan masuk ke **About > Blender add-on > Download .zip**. File add-on akan disimpan di:
+   `Download/CamTrack/CamTrack_Blender_Addon.zip`
+
+   Salin file tersebut ke PC, lalu instal melalui **Preferences > Add-ons > Install from Disk**.
+
+   Buka video di **Movie Clip Editor**, kemudian buka Sidebar > CamTrack > **Import CamTrack JSON**.
+
+   Opsional: atur focal length / sensor width dan aktifkan **Solve camera**.
+
+## Opsi Berbagi
+
+Ketuk **Share** pada sebuah proyek untuk melihat pilihan berikut:
+
+- **Share to apps**: Membuka menu berbagi Android seperti biasa untuk membagikan video dan file JSON.
+- **Save to Downloads**: Menyalin video dan file JSON ke `Download/Exports/CamTrack/`.
+- **Share over Wi-Fi**: Menjalankan server web kecil di ponsel (server akan berhenti ketika dialog ditutup).
+
+  Buka alamat yang ditampilkan melalui browser di perangkat yang terhubung ke jaringan Wi-Fi atau hotspot yang sama untuk mengunduh file.
+
+  Alternatifnya, masukkan alamat tersebut ke Blender melalui:
+
+  **3D Viewport (atau Movie Clip Editor) > tekan N > tab CamTrack > Phone address > Fetch from phone (Wi-Fi)**
+
+  Blender akan mengunduh rekaman terbaru dan menampilkan dialog impor.
+
+  Kamu tidak memerlukan video atau clip untuk mengimpor kamera. Panel di 3D Viewport akan membuat keyframe kamera berdasarkan:
+  - Posisi dan rotasi ARCore, atau
+  - Rotasi gyro saja.
+
+  Panel ini juga akan mengatur rentang timeline secara otomatis.
+
+  Namun, track 2D tetap memerlukan video yang sudah dibuka di Movie Clip Editor.
+
+  Alamat tersebut berisi token acak, sehingga hanya orang yang memiliki alamat tersebut yang dapat mengunduh file.
+
+## Pratinjau 3D
+
+Ketuk ikon kubus pada sebuah proyek untuk melihat jalur pergerakan kamera dan frustum dalam tampilan 3D.
+
+- File pose ARCore menampilkan posisi dan rotasi kamera.
+- File gyro hanya menampilkan rotasi kamera.
+
+Kontrol pratinjau:
+- **Drag**: Memutar tampilan kamera (orbit).
+- **Pinch**: Memperbesar atau memperkecil tampilan (zoom).
+- **Double-tap**: Mengatur ulang tampilan.
+- **Slider**: Menggeser posisi pemutaran (scrub).
+
+## Catatan Teknis
+
+Koordinat menggunakan sistem normalisasi, sehingga file JSON juga kompatibel dengan salinan video berkualitas lebih tinggi selama framing-nya tetap sama.
+
+Jika marker tidak sinkron dengan video:
+- Gunakan **Frame offset** untuk menyesuaikan posisi frame.
+
+Jika marker mengalami pergeseran seiring waktu:
+- Atur **Clip FPS**. Secara default, FPS akan dideteksi secara otomatis dari video.
+
+Marker diinterpolasi menggunakan kurva kubik, satu marker untuk setiap frame video. Dengan demikian, pergerakan pin tetap halus meskipun ponsel hanya menganalisis sebagian frame dari keseluruhan video.
 ## Build
 
 CI (`.github/workflows/build.yml`) builds a debug APK on every push; download it from the run's artifacts. Tags `v*` attach the APK to a release.

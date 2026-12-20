@@ -1,6 +1,7 @@
 package com.kintil555.camtrack.track
 
 import java.nio.ByteBuffer
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
@@ -80,6 +81,10 @@ class LkTracker(
     var ry = 0f
         private set
 
+    /** Mean abs intensity error of the last successful track/refine call. */
+    var resid = 0f
+        private set
+
     private fun bil(img: FloatArray, w: Int, h: Int, x: Float, y: Float): Float {
         val xf = floor(x)
         val yf = floor(y)
@@ -97,9 +102,11 @@ class LkTracker(
     }
 
     /** Track point (x, y) from [prev] to [cur]. Returns false if tracking failed. */
-    fun track(prev: Pyramid, cur: Pyramid, x: Float, y: Float): Boolean {
-        var vx = 0f
-        var vy = 0f
+    fun track(prev: Pyramid, cur: Pyramid, x: Float, y: Float, gx0: Float = 0f, gy0: Float = 0f): Boolean {
+        // Initial guess (level 0 px) is scaled down to the coarsest level.
+        val top = (1 shl (prev.levelCount - 1)).toFloat()
+        var vx = gx0 / top
+        var vy = gy0 / top
         for (l in prev.levelCount - 1 downTo 0) {
             val s = (1 shl l).toFloat()
             val ux = x / s
@@ -155,6 +162,7 @@ class LkTracker(
                     if (dvx * dvx + dvy * dvy < eps * eps) break
                 }
             }
+            if (l == 0) resid = meanAbsErr(ci, w, h, ux + vx, uy + vy)
             if (l > 0) {
                 vx *= 2f
                 vy *= 2f
@@ -172,15 +180,128 @@ class LkTracker(
      * Track with a forward-backward consistency check. On success the new position
      * is in [rx], [ry].
      */
-    fun trackChecked(prev: Pyramid, cur: Pyramid, x: Float, y: Float): Boolean {
-        if (!track(prev, cur, x, y)) return false
+    fun trackChecked(
+        prev: Pyramid,
+        cur: Pyramid,
+        x: Float,
+        y: Float,
+        gx: Float = 0f,
+        gy: Float = 0f,
+    ): Boolean {
+        if (!track(prev, cur, x, y, gx, gy)) return false
         val nx = rx
         val ny = ry
-        if (!track(cur, prev, nx, ny)) return false
+        val fwdResid = resid
+        if (!track(cur, prev, nx, ny, x - nx, y - ny)) return false
         if (hypot(rx - x, ry - y) > FB_MAX_ERR) return false
         rx = nx
         ry = ny
+        resid = fwdResid
         return true
+    }
+
+    /** Template patch + gradients captured once, used to cancel frame-to-frame drift. */
+    class Anchor(
+        val tmpl: FloatArray,
+        val gx: FloatArray,
+        val gy: FloatArray,
+        val gxx: Float,
+        val gxy: Float,
+        val gyy: Float,
+    )
+
+    /** Capture an [Anchor] at (x, y) of level 0, or null when the patch is too flat to lock on. */
+    fun makeAnchor(pyr: Pyramid, x: Float, y: Float): Anchor? {
+        val w = pyr.lw[0]
+        val h = pyr.lh[0]
+        if (x < win + 2f || y < win + 2f || x > w - win - 3f || y > h - win - 3f) return null
+        val img = pyr.img[0]
+        val t = FloatArray(n)
+        val ax = FloatArray(n)
+        val ay = FloatArray(n)
+        var gxx = 0f
+        var gxy = 0f
+        var gyy = 0f
+        var k = 0
+        for (j in -win..win) {
+            for (i in -win..win) {
+                val px = x + i
+                val py = y + j
+                val dx = (bil(img, w, h, px + 1f, py) - bil(img, w, h, px - 1f, py)) * 0.5f
+                val dy = (bil(img, w, h, px, py + 1f) - bil(img, w, h, px, py - 1f)) * 0.5f
+                t[k] = bil(img, w, h, px, py)
+                ax[k] = dx
+                ay[k] = dy
+                gxx += dx * dx
+                gxy += dx * dy
+                gyy += dy * dy
+                k++
+            }
+        }
+        val det = gxx * gyy - gxy * gxy
+        val minEig = ((gxx + gyy) - sqrt((gxx - gyy) * (gxx - gyy) + 4f * gxy * gxy)) * 0.5f / n
+        if (det <= 1e-3f || minEig < MIN_EIG_TRACK) return null
+        return Anchor(t, ax, ay, gxx, gxy, gyy)
+    }
+
+    /**
+     * Refine (x, y) on [cur] level 0 against the stored [a]. On success the result is in
+     * [rx], [ry] and the mean abs error in [resid]. Fails if the shift is large or the
+     * patch no longer matches, so the caller can fall back and re-anchor.
+     */
+    fun refine(a: Anchor, cur: Pyramid, x: Float, y: Float): Boolean {
+        val w = cur.lw[0]
+        val h = cur.lh[0]
+        val ci = cur.img[0]
+        val det = a.gxx * a.gyy - a.gxy * a.gxy
+        var vx = 0f
+        var vy = 0f
+        for (it in 0 until REFINE_ITER) {
+            val cx = x + vx
+            val cy = y + vy
+            if (cx < win + 1f || cy < win + 1f || cx > w - win - 2f || cy > h - win - 2f) return false
+            var bx = 0f
+            var by = 0f
+            var k = 0
+            for (j in -win..win) {
+                for (i in -win..win) {
+                    val e = a.tmpl[k] - bil(ci, w, h, cx + i, cy + j)
+                    bx += a.gx[k] * e
+                    by += a.gy[k] * e
+                    k++
+                }
+            }
+            val dvx = (a.gyy * bx - a.gxy * by) / det
+            val dvy = (-a.gxy * bx + a.gxx * by) / det
+            vx += dvx
+            vy += dvy
+            if (hypot(vx, vy) > REFINE_MAX_SHIFT) return false
+            if (dvx * dvx + dvy * dvy < eps * eps) break
+        }
+        var sum = 0f
+        var k = 0
+        for (j in -win..win) {
+            for (i in -win..win) {
+                sum += abs(a.tmpl[k] - bil(ci, w, h, x + vx + i, y + vy + j))
+                k++
+            }
+        }
+        resid = sum / n
+        rx = x + vx
+        ry = y + vy
+        return true
+    }
+
+    private fun meanAbsErr(ci: FloatArray, w: Int, h: Int, cx: Float, cy: Float): Float {
+        var sum = 0f
+        var k = 0
+        for (j in -win..win) {
+            for (i in -win..win) {
+                sum += abs(tmpl[k] - bil(ci, w, h, cx + i, cy + j))
+                k++
+            }
+        }
+        return sum / n
     }
 
     /**
@@ -276,5 +397,7 @@ class LkTracker(
         const val MIN_EIG_DETECT = 15f
         const val MIN_DIST = 20f
         const val FB_MAX_ERR = 1.0f
+        const val REFINE_ITER = 10
+        const val REFINE_MAX_SHIFT = 2f
     }
 }

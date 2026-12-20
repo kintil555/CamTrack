@@ -13,6 +13,17 @@ Android app (Kotlin, Jetpack Compose, Material 3, CameraX) that tracks handheld 
 5. Blender: in the app open **About > Blender add-on > Download .zip** (saved to `Download/CamTrack/CamTrack_Blender_Addon.zip`), copy it to your PC and install it (Preferences > Add-ons > Install from Disk). Open the video in the Movie Clip Editor, then Sidebar > CamTrack > **Import CamTrack JSON**.
    Optional: set focal length / sensor width, enable **Solve camera**.
 
+### Share options
+
+Tap **Share** on a project:
+- **Share to apps**: the usual Android share sheet (video + JSON).
+- **Save to Downloads**: copies video + JSON to `Download/Exports/CamTrack/`.
+- **Share over Wi-Fi**: starts a small web server on the phone (stops when you close the dialog). Open the shown address in a browser on the same Wi-Fi/hotspot to download files, or paste it into Blender: Movie Clip Editor > Sidebar > CamTrack > **Phone address**, then **Fetch from phone (Wi-Fi)**. It downloads the newest recording (video + JSON), opens the video and shows the import dialog. The address contains a random token; only people who have it can download.
+
+### 3D preview
+
+Tap the cube icon on a project to see the camera path and frustum in 3D (ARCore pose files show position + rotation, gyro files show rotation only). Drag to orbit, pinch to zoom, double-tap to reset, use the slider to scrub.
+
 Coordinates are normalized, so the JSON also fits a higher-quality copy of the same video with the same framing.
 If markers lag the video, use **Frame offset**. If they drift over time, set **Clip FPS** (default: detected from the clip).
 Markers are interpolated with a cubic curve, one per video frame, so the pins stay smooth even when the phone analysed fewer frames than the video has.

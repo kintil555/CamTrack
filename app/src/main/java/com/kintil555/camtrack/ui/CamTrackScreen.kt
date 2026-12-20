@@ -48,6 +48,7 @@ import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Session
 import com.kintil555.camtrack.BuildConfig
 import com.kintil555.camtrack.track.AddonExporter
+import com.kintil555.camtrack.track.Project
 import com.kintil555.camtrack.track.TrackExporter
 import com.kintil555.camtrack.update.UpdateState
 import kotlin.coroutines.resume
@@ -62,6 +63,7 @@ fun CamTrackApp(vm: CamTrackViewModel) {
     val snack = remember { SnackbarHostState() }
     val upd by vm.update.collectAsStateWithLifecycle()
     var tracking by rememberSaveable { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<Project?>(null) }
 
     UpdateDialog(vm, upd)
 
@@ -78,7 +80,7 @@ fun CamTrackApp(vm: CamTrackViewModel) {
         val json = ui.lastJson
         val addon = ui.addonUri
         val isAddon = ui.messageIsAddon && addon != null
-        val canShare = isAddon || json != null
+        val canShare = !ui.plainMessage && (isAddon || json != null)
         val res = snack.showSnackbar(msg, actionLabel = if (canShare) "Share" else null)
         if (res == SnackbarResult.ActionPerformed) {
             if (isAddon) AddonExporter.share(ctx, addon!!) else json?.let { TrackExporter.share(ctx, ui.lastVideo, it) }
@@ -91,8 +93,10 @@ fun CamTrackApp(vm: CamTrackViewModel) {
             vm.clearPins()
             tracking = false
         })
+    } else if (preview != null) {
+        Preview3DScreen(preview!!, onClose = { preview = null })
     } else {
-        HomeScreen(vm, snack, onAdd = { tracking = true })
+        HomeScreen(vm, snack, onAdd = { tracking = true }, onPreview = { preview = it })
     }
 }
 

@@ -14,6 +14,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kintil555.camtrack.BuildConfig
 import com.kintil555.camtrack.track.AddonExporter
+import com.kintil555.camtrack.track.ExportTarget
+import com.kintil555.camtrack.track.PlatformExporter
 import com.kintil555.camtrack.track.LocalShareServer
 import com.kintil555.camtrack.track.Project
 import com.kintil555.camtrack.track.ProjectRepo
@@ -49,6 +51,8 @@ data class UiState(
     val plainMessage: Boolean = false,
     val addonUri: Uri? = null,
     val ar: Boolean = false,
+    /** True while the platform picker for the last recording is open. */
+    val pickLastExport: Boolean = false,
 )
 
 class CamTrackViewModel : ViewModel() {
@@ -168,6 +172,56 @@ class CamTrackViewModel : ViewModel() {
     fun onTap(u: Float, v: Float) = engine.tap(u, v)
 
     fun consumeMessage() = _ui.update { it.copy(message = null, messageIsAddon = false, plainMessage = false) }
+
+    fun askShareLast() = _ui.update { it.copy(pickLastExport = true) }
+
+    fun dismissShareLast() = _ui.update { it.copy(pickLastExport = false) }
+
+    /** Shares the last recording in the format of [target]. */
+    fun shareLast(ctx: Context, target: ExportTarget) {
+        val s = _ui.value
+        val json = s.lastJson
+        _ui.update { it.copy(pickLastExport = false) }
+        if (json != null) exportShare(ctx, target, json, s.lastVideo, null)
+    }
+
+    /** Opens the share sheet with the recording converted for [target] (Blender shares the JSON and video as is). */
+    fun exportShare(ctx: Context, target: ExportTarget, json: Uri, video: Uri?, name: String?) {
+        val app = ctx.applicationContext
+        if (target == ExportTarget.BLENDER) {
+            TrackExporter.share(app, video, json)
+            return
+        }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                PlatformExporter.exportToDownloads(app, target, json, name ?: PlatformExporter.projectName(app, json))
+            }
+            val file = res.uri
+            if (file != null) {
+                PlatformExporter.share(app, target, file)
+            } else {
+                _ui.update { it.copy(message = res.error ?: "Export failed", plainMessage = true) }
+            }
+        }
+    }
+
+    /** Saves a project for [target] to Download/Exports/CamTrack. */
+    fun exportSave(ctx: Context, target: ExportTarget, p: Project) {
+        if (target == ExportTarget.BLENDER) {
+            saveToDownloads(ctx, p)
+            return
+        }
+        val app = ctx.applicationContext
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { PlatformExporter.exportToDownloads(app, target, p.json, p.name) }
+            _ui.update {
+                it.copy(
+                    message = if (res.uri != null) "Saved ${res.fileName} to Download/Exports/CamTrack" else (res.error ?: "Export failed"),
+                    plainMessage = true,
+                )
+            }
+        }
+    }
 
     /** Copies a project (json + video) to Download/Exports/CamTrack. */
     fun saveToDownloads(ctx: Context, p: Project) {

@@ -1,0 +1,76 @@
+package com.kintil555.camtrack.track
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+
+/** Converts a saved CamTrack recording into the file format of another app. */
+object PlatformExporter {
+    private const val EXPORT_PATH = "Download/Exports/CamTrack/"
+    private const val MIME = "application/octet-stream"
+
+    class Result(val uri: Uri?, val error: String?, val fileName: String?)
+
+    /** Display name of a project json without the .json suffix. */
+    fun projectName(ctx: Context, json: Uri): String = runCatching {
+        ctx.contentResolver.query(json, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0)?.removeSuffix(".json") else null
+        }
+    }.getOrNull() ?: "CamTrack"
+
+    /** Writes the converted file for [target] to Download/Exports/CamTrack and returns where it went. */
+    fun exportToDownloads(ctx: Context, target: ExportTarget, json: Uri, name: String): Result {
+        if (target == ExportTarget.BLENDER) return Result(null, "Nothing to convert for Blender.", null)
+        val text = runCatching {
+            ctx.contentResolver.openInputStream(json)?.use { it.readBytes().toString(Charsets.UTF_8) }
+        }.getOrNull() ?: return Result(null, "Could not read the recording.", null)
+        val path = CameraPathJson.parse(text)
+            ?: return Result(null, "This recording has no camera motion to export.", null)
+
+        val bytes = runCatching {
+            when (target) {
+                ExportTarget.VIONTRI -> ViontriExporter.toMiframes(path).toByteArray(Charsets.UTF_8)
+                ExportTarget.PRISMA -> PrismaExporter.build(path, name)
+                ExportTarget.BLENDER -> ByteArray(0)
+            }
+        }.getOrNull() ?: return Result(null, "Conversion failed.", null)
+
+        val fileName = "$name.${target.extension}"
+        val uri = runCatching {
+            val r = ctx.contentResolver
+            val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            runCatching {
+                r.delete(
+                    base,
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                    arrayOf(fileName, "Download/Exports/CamTrack%"),
+                )
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, MIME)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, EXPORT_PATH)
+            }
+            val dst = r.insert(base, values)
+            if (dst == null) null else {
+                val ok = r.openOutputStream(dst)?.use { it.write(bytes); true } ?: false
+                if (ok) dst else { runCatching { r.delete(dst, null, null) }; null }
+            }
+        }.getOrNull() ?: return Result(null, "Failed to save $fileName.", fileName)
+        return Result(uri, null, fileName)
+    }
+
+    fun share(ctx: Context, target: ExportTarget, file: Uri) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "*/*"
+            putExtra(Intent.EXTRA_STREAM, file)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        ctx.startActivity(
+            Intent.createChooser(send, "Share for ${target.label}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+}

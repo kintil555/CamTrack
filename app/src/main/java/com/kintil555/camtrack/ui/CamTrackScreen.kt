@@ -49,7 +49,6 @@ import com.google.ar.core.Session
 import com.kintil555.camtrack.BuildConfig
 import com.kintil555.camtrack.track.AddonExporter
 import com.kintil555.camtrack.track.Project
-import com.kintil555.camtrack.track.TrackExporter
 import com.kintil555.camtrack.update.UpdateState
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -83,9 +82,17 @@ fun CamTrackApp(vm: CamTrackViewModel) {
         val canShare = !ui.plainMessage && (isAddon || json != null)
         val res = snack.showSnackbar(msg, actionLabel = if (canShare) "Share" else null)
         if (res == SnackbarResult.ActionPerformed) {
-            if (isAddon) AddonExporter.share(ctx, addon!!) else json?.let { TrackExporter.share(ctx, ui.lastVideo, it) }
+            if (isAddon) AddonExporter.share(ctx, addon!!) else json?.let { vm.askShareLast() }
         }
         vm.consumeMessage()
+    }
+
+    if (ui.pickLastExport) {
+        ExportPickerDialog(
+            title = "Share last recording for…",
+            onPick = { vm.shareLast(ctx, it) },
+            onDismiss = { vm.dismissShareLast() },
+        )
     }
 
     if (tracking) {

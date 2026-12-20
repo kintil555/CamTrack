@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kintil555.camtrack.BuildConfig
+import com.kintil555.camtrack.track.AddonExporter
 import com.kintil555.camtrack.track.Project
 import com.kintil555.camtrack.track.ProjectRepo
 import com.kintil555.camtrack.track.TrackExporter
@@ -42,6 +43,8 @@ data class UiState(
     val lastVideo: Uri? = null,
     val lastJson: Uri? = null,
     val message: String? = null,
+    val messageIsAddon: Boolean = false,
+    val addonUri: Uri? = null,
 )
 
 class CamTrackViewModel : ViewModel() {
@@ -109,6 +112,14 @@ class CamTrackViewModel : ViewModel() {
 
     fun installUpdate(ctx: Context) {
         val r = _update.value as? UpdateState.Ready ?: return
+        if (!Updater.signaturesMatch(ctx, r.file)) {
+            _update.value = UpdateState.Error(
+                "This update is signed with a different key than the installed app, so Android " +
+                    "refuses it. Uninstall CamTrack once and install the new version; later updates " +
+                    "will install normally.",
+            )
+            return
+        }
         Updater.install(ctx, r.file)
     }
 
@@ -145,7 +156,22 @@ class CamTrackViewModel : ViewModel() {
 
     fun onTap(u: Float, v: Float) = engine.tap(u, v)
 
-    fun consumeMessage() = _ui.update { it.copy(message = null) }
+    fun consumeMessage() = _ui.update { it.copy(message = null, messageIsAddon = false) }
+
+    /** Builds the Blender add-on zip and saves it to Downloads/CamTrack. */
+    fun saveAddon(ctx: Context) {
+        val app = ctx.applicationContext
+        viewModelScope.launch {
+            val uri = withContext(Dispatchers.IO) { runCatching { AddonExporter.save(app) }.getOrNull() }
+            _ui.update {
+                it.copy(
+                    addonUri = uri ?: it.addonUri,
+                    message = if (uri != null) "Saved ${AddonExporter.ZIP_NAME} to Downloads/CamTrack" else "Failed to save add-on",
+                    messageIsAddon = uri != null,
+                )
+            }
+        }
+    }
 
     fun toggleRecord(ctx: Context) {
         if (_ui.value.recording) {

@@ -2,6 +2,7 @@ package com.kintil555.camtrack.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -117,6 +118,20 @@ object Updater {
             }
             out
         }
+
+    /**
+     * True if the downloaded APK is signed with a key that may replace the installed app.
+     * Differing keys make Android refuse with a vague "conflicts with an existing package".
+     */
+    fun signaturesMatch(ctx: Context, file: File): Boolean = runCatching {
+        val pm = ctx.packageManager
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, flags)?.signingInfo ?: return true
+        val installed = pm.getPackageInfo(ctx.packageName, flags).signingInfo ?: return true
+        val a = archive.signingCertificateHistory.toSet()
+        val b = installed.signingCertificateHistory.toSet()
+        a.any { it in b }
+    }.getOrDefault(true)
 
     /** Opens the system installer. Returns false if the user must first allow installs from this app. */
     fun install(ctx: Context, file: File): Boolean {

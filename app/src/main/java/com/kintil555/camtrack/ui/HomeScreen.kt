@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +57,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kintil555.camtrack.BuildConfig
+import com.kintil555.camtrack.track.AddonExporter
 import com.kintil555.camtrack.track.Project
 import com.kintil555.camtrack.track.TrackExporter
 import java.text.DateFormat
@@ -189,14 +192,16 @@ private fun ProjectCard(ctx: Context, p: Project, onDelete: () -> Unit) {
 
 @Composable
 private fun AboutTab(vm: CamTrackViewModel, pad: PaddingValues) {
+    val ctx = LocalContext.current
     val uri = LocalUriHandler.current
+    val ui by vm.ui.collectAsStateWithLifecycle()
     Column(
         Modifier
             .fillMaxSize()
-            .padding(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding() + 80.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(top = pad.calculateTopPadding() + 24.dp, bottom = pad.calculateBottomPadding() + 96.dp)
             .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
     ) {
         Surface(
             shape = CircleShape,
@@ -221,12 +226,38 @@ private fun AboutTab(vm: CamTrackViewModel, pad: PaddingValues) {
         Spacer(Modifier.height(16.dp))
         Text(
             "Record video and track points in real time. Export the tracks as JSON and import " +
-                "them into Blender with camtrack_import.py.",
+                "them into Blender with the add-on below.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(24.dp))
+
+        Card(
+            Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Blender add-on", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Saves ${AddonExporter.ZIP_NAME} to Downloads/CamTrack. Copy it to your PC, then in " +
+                        "Blender: Edit > Preferences > Add-ons > Install from Disk, pick the zip, and " +
+                        "enable \"CamTrack Import\". Use it in Movie Clip Editor > Sidebar > CamTrack.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { vm.saveAddon(ctx) }) { Text("Download .zip") }
+                    OutlinedButton(
+                        onClick = { ui.addonUri?.let { AddonExporter.share(ctx, it) } },
+                        enabled = ui.addonUri != null,
+                    ) { Text("Share") }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
         FilledTonalButton(onClick = { vm.checkUpdate(silent = false) }) { Text("Check for updates") }
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = { uri.openUri("https://github.com/kintil555/CamTrack") }) { Text("GitHub") }

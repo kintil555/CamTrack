@@ -37,6 +37,13 @@ jobs:
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/camtrack.jks"
           echo "KEYSTORE_FILE=$RUNNER_TEMP/camtrack.jks" >> "$GITHUB_ENV"
 
+      - name: Detect signing key alias
+        if: env.KEYSTORE_B64 != ''
+        run: |
+          ALIAS=$(keytool -list -keystore "$KEYSTORE_FILE" -storepass:env KEYSTORE_PASSWORD | awk -F, '/PrivateKeyEntry/ {print $1; exit}')
+          if [ -z "$ALIAS" ]; then echo "No private key found in keystore"; exit 1; fi
+          echo "KEYSTORE_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+
       - name: Build APK
         run: gradle --no-daemon assembleDebug -PappVersionCode=${{ github.run_number }} -PappVersionName=${{ env.VERSION }}
 

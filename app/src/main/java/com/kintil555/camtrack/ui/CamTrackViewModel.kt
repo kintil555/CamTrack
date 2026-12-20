@@ -13,6 +13,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kintil555.camtrack.BuildConfig
+import com.kintil555.camtrack.track.Project
+import com.kintil555.camtrack.track.ProjectRepo
 import com.kintil555.camtrack.track.TrackExporter
 import com.kintil555.camtrack.update.UpdateState
 import com.kintil555.camtrack.update.Updater
@@ -49,6 +51,22 @@ class CamTrackViewModel : ViewModel() {
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui
+
+    private val _projects = MutableStateFlow<List<Project>>(emptyList())
+    val projects: StateFlow<List<Project>> = _projects
+
+    fun refreshProjects(ctx: Context) {
+        val app = ctx.applicationContext
+        viewModelScope.launch { _projects.value = withContext(Dispatchers.IO) { ProjectRepo.list(app) } }
+    }
+
+    fun deleteProject(ctx: Context, p: Project) {
+        val app = ctx.applicationContext
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { ProjectRepo.delete(app, p) }
+            refreshProjects(app)
+        }
+    }
 
     private val _update = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val update: StateFlow<UpdateState> = _update
@@ -197,6 +215,7 @@ class CamTrackViewModel : ViewModel() {
                     },
                 )
             }
+            refreshProjects(app)
         }
     }
 

@@ -7,8 +7,18 @@ import kotlin.math.hypot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Pin position in upright (display) coordinates, normalized 0..1, origin top-left. */
-data class Pin(val id: Int, val u: Float, val v: Float)
+/**
+ * Pin position in upright (display) coordinates, normalized 0..1, origin top-left.
+ * [vu]/[vv] are velocity in normalized units per second, [age] counts analyzed frames.
+ */
+data class Pin(
+    val id: Int,
+    val u: Float,
+    val v: Float,
+    val vu: Float = 0f,
+    val vv: Float = 0f,
+    val age: Int = 0,
+)
 
 data class EngineState(
     val pins: List<Pin> = emptyList(),
@@ -46,7 +56,18 @@ class SessionSnapshot(
 
 class TrackerEngine : ImageAnalysis.Analyzer {
 
-    private class P(val id: Int, var x: Float, var y: Float)
+    /** x/y: raw tracked position (buffer px). fx/fy: filtered output. */
+    private class P(val id: Int, var x: Float, var y: Float) {
+        var anchor: LkTracker.Anchor? = null
+        var sinceAnchor = 0
+        var vx = 0f // px per frame, damped, used as the next frame's initial guess
+        var vy = 0f
+        var age = 0
+        val ex = OneEuro()
+        val ey = OneEuro()
+        var fx = x
+        var fy = y
+    }
 
     private sealed interface Cmd {
         data class Tap(val u: Float, val v: Float) : Cmd
@@ -71,6 +92,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
     private var nextId = 1
     private var frameIdx = 0
     private var lastTs = 0L
+    private var prevTsForDt = 0L
     private var fpsEma = 0f
 
     private val lock = Any()
@@ -143,6 +165,9 @@ class TrackerEngine : ImageAnalysis.Analyzer {
 
         drainCommands(w, h, rot)
 
+        val dt = if (prevTsForDt != 0L && ts > prevTsForDt) (ts - prevTsForDt) / 1e9f else 1f / 30f
+        prevTsForDt = ts
+
         if (havePrev && pins.isNotEmpty()) trackAll()
 
         val cap = maxPins
@@ -156,14 +181,19 @@ class TrackerEngine : ImageAnalysis.Analyzer {
             val found = lk.detect(cur, ex, pins.size, cap - pins.size)
             var i = 0
             while (i < found.size) {
-                pins.add(P(nextId++, found[i], found[i + 1]))
+                pins.add(newPin(found[i], found[i + 1]))
                 i += 2
             }
         }
 
         val upright = pins.map { p ->
-            val (u, v) = toUpright(p.x, p.y, w, h, rot)
-            Pin(p.id, u, v)
+            p.fx = p.ex.filter(p.x, dt)
+            p.fy = p.ey.filter(p.y, dt)
+            val (u, v) = toUpright(p.fx, p.fy, w, h, rot)
+            // Velocity (px/s -> normalized/s) via a small probe step along it.
+            val (u2, v2) = toUpright(p.fx + p.ex.velocity * VEL_PROBE, p.fy + p.ey.velocity * VEL_PROBE, w, h, rot)
+            p.age++
+            Pin(p.id, u, v, (u2 - u) / VEL_PROBE, (v2 - v) / VEL_PROBE, p.age)
         }
 
         var rf = 0
@@ -194,16 +224,45 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         frameIdx++
     }
 
+    private fun newPin(x: Float, y: Float): P {
+        val p = P(nextId++, x, y)
+        p.anchor = lk.makeAnchor(cur, x, y)
+        return p
+    }
+
     private fun trackAll() {
         val it = pins.iterator()
         while (it.hasNext()) {
             val p = it.next()
-            if (lk.trackChecked(prev, cur, p.x, p.y)) {
-                p.x = lk.rx
-                p.y = lk.ry
-            } else {
+            if (!lk.trackChecked(prev, cur, p.x, p.y, p.vx, p.vy)) {
                 it.remove()
+                continue
             }
+            var nx = lk.rx
+            var ny = lk.ry
+            if (lk.resid > MAX_TRACK_RESID) {
+                it.remove()
+                continue
+            }
+            // Drift control: pull the frame-to-frame result back onto the original patch.
+            // If the patch no longer matches (lighting/rotation), accept the LK result and
+            // re-anchor there instead.
+            val a = p.anchor
+            if (a != null && lk.refine(a, cur, nx, ny) && lk.resid < MAX_ANCHOR_RESID) {
+                nx = lk.rx
+                ny = lk.ry
+                if (++p.sinceAnchor >= REANCHOR_FRAMES) {
+                    p.anchor = lk.makeAnchor(cur, nx, ny) ?: a
+                    p.sinceAnchor = 0
+                }
+            } else {
+                p.anchor = lk.makeAnchor(cur, nx, ny)
+                p.sinceAnchor = 0
+            }
+            p.vx = 0.5f * p.vx + 0.5f * (nx - p.x)
+            p.vy = 0.5f * p.vy + 0.5f * (ny - p.y)
+            p.x = nx
+            p.y = ny
         }
     }
 
@@ -218,7 +277,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
                     if (hit != null && hypot(hit.x - bx, hit.y - by) <= radius) {
                         pins.remove(hit)
                     } else if (bx in 4f..(w - 5f) && by in 4f..(h - 5f)) {
-                        pins.add(P(nextId++, bx, by))
+                        pins.add(newPin(bx, by))
                     }
                 }
             }
@@ -227,6 +286,10 @@ class TrackerEngine : ImageAnalysis.Analyzer {
 
     companion object {
         private const val LEVELS = 3
+        private const val MAX_TRACK_RESID = 25f
+        private const val MAX_ANCHOR_RESID = 12f
+        private const val REANCHOR_FRAMES = 45
+        private const val VEL_PROBE = 0.001f
 
         /** Buffer pixel coords -> upright normalized coords (rotation is clockwise). */
         fun toUpright(x: Float, y: Float, w: Int, h: Int, rot: Int): Pair<Float, Float> = when (rot) {

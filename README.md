@@ -28,7 +28,7 @@ Coordinates are normalized, so the JSON also fits a higher-quality copy of the s
 If markers lag the video, use **Frame offset**. If they drift over time, set **Clip FPS** (default: detected from the clip).
 Markers are interpolated with a cubic curve, one per video frame, so the pins stay smooth even when the phone analysed fewer frames than the video has.
 
-<!-- Indonesian Translation -->
+## 🇮🇩 Bahasa Indonesia
 
 # CamTrack
 

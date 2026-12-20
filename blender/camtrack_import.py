@@ -1,7 +1,7 @@
 bl_info = {
     "name": "CamTrack Import",
     "author": "kintil555",
-    "version": (1, 3, 0),
+    "version": (1, 4, 0),
     "blender": (4, 2, 0),
     "location": "Movie Clip Editor > Sidebar > CamTrack",
     "description": "Import 2D tracks recorded by the CamTrack Android app as Blender motion tracking markers",
@@ -11,6 +11,11 @@ bl_info = {
 import bisect
 import json
 import math
+import os
+import shutil
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import bpy
 from mathutils import Matrix, Quaternion, Vector
@@ -353,6 +358,74 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
         return {"FINISHED"}
 
 
+def _normalize_base(url):
+    """Accepts 192.168.1.5:8080/token, http://.../token/ and returns a base url ending in '/'."""
+    url = url.strip()
+    if not url:
+        raise ValueError("Enter the address shown in the app (Share > Share over Wi-Fi)")
+    if "://" not in url:
+        url = "http://" + url
+    return url if url.endswith("/") else url + "/"
+
+
+def _download(url, dest):
+    with urllib.request.urlopen(url, timeout=30) as r, open(dest, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+class CAMTRACK_OT_fetch_phone(bpy.types.Operator):
+    bl_idname = "camtrack.fetch_phone"
+    bl_label = "Fetch from phone (Wi-Fi)"
+    bl_description = "Download a recording from the CamTrack app over the local network, then open the import dialog"
+
+    index: IntProperty(name="Recording", description="0 = newest recording on the phone", default=0, min=0)
+    download_video: BoolProperty(name="Download video", description="Also download the .mp4 and open it as the clip", default=True)
+    folder: StringProperty(
+        name="Save to",
+        description="Folder for the downloaded files",
+        default=os.path.join("~", "CamTrack"),
+        subtype="DIR_PATH",
+    )
+
+    @classmethod
+    def poll(cls, context):
+        sd = context.space_data
+        return sd is not None and sd.type == "CLIP_EDITOR"
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        try:
+            base = _normalize_base(context.window_manager.camtrack_url)
+            with urllib.request.urlopen(base + "api/list", timeout=10) as r:
+                listing = json.loads(r.read().decode("utf-8"))
+            files = listing.get("files", [])
+            if listing.get("app") != "camtrack" or not files:
+                self.report({"ERROR"}, "No recordings on the phone")
+                return {"CANCELLED"}
+            item = files[min(self.index, len(files) - 1)]
+            folder = os.path.abspath(os.path.expanduser(bpy.path.abspath(self.folder)))
+            os.makedirs(folder, exist_ok=True)
+            json_path = os.path.join(folder, item["name"] + ".json")
+            _download(urllib.parse.urljoin(base, item["json"]), json_path)
+            video_path = None
+            if self.download_video and item.get("video"):
+                video_path = os.path.join(folder, item["name"] + ".mp4")
+                _download(urllib.parse.urljoin(base, item["video"]), video_path)
+        except (OSError, ValueError, KeyError) as e:
+            self.report({"ERROR"}, "Fetch failed: %s" % e)
+            return {"CANCELLED"}
+
+        if video_path:
+            bpy.ops.clip.open(directory=folder + os.sep, files=[{"name": os.path.basename(video_path)}])
+        if context.space_data.clip is None:
+            self.report({"WARNING"}, "Saved %s. Open the video, then import the JSON." % json_path)
+            return {"FINISHED"}
+        bpy.ops.camtrack.import_json("INVOKE_DEFAULT", filepath=json_path)
+        return {"FINISHED"}
+
+
 class CAMTRACK_PT_panel(bpy.types.Panel):
     bl_label = "CamTrack"
     bl_space_type = "CLIP_EDITOR"
@@ -363,12 +436,21 @@ class CAMTRACK_PT_panel(bpy.types.Panel):
         col = self.layout.column()
         col.label(text="Tracks from the CamTrack app")
         col.operator(CAMTRACK_OT_import.bl_idname, icon="IMPORT")
+        col.separator()
+        col.label(text="Over Wi-Fi (phone and PC on one network)")
+        col.prop(context.window_manager, "camtrack_url", text="Phone address")
+        col.operator(CAMTRACK_OT_fetch_phone.bl_idname, icon="URL")
 
 
-classes = (CAMTRACK_OT_import, CAMTRACK_PT_panel)
+classes = (CAMTRACK_OT_import, CAMTRACK_OT_fetch_phone, CAMTRACK_PT_panel)
 
 
 def register():
+    bpy.types.WindowManager.camtrack_url = StringProperty(
+        name="Phone address",
+        description="Address from the app: Share > Share over Wi-Fi (e.g. http://192.168.1.5:8080/abc123/)",
+        default="",
+    )
     for c in classes:
         bpy.utils.register_class(c)
 
@@ -376,6 +458,7 @@ def register():
 def unregister():
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
+    del bpy.types.WindowManager.camtrack_url
 
 
 if __name__ == "__main__":

@@ -59,7 +59,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kintil555.camtrack.BuildConfig
 import com.kintil555.camtrack.track.AddonExporter
 import com.kintil555.camtrack.track.Project
-import com.kintil555.camtrack.track.TrackExporter
 import java.text.DateFormat
 import java.util.Date
 
@@ -67,7 +66,7 @@ private const val TAB_PROJECTS = 0
 private const val TAB_ABOUT = 1
 
 @Composable
-fun HomeScreen(vm: CamTrackViewModel, snack: SnackbarHostState, onAdd: () -> Unit) {
+fun HomeScreen(vm: CamTrackViewModel, snack: SnackbarHostState, onAdd: () -> Unit, onPreview: (Project) -> Unit) {
     val ctx = LocalContext.current
     val projects by vm.projects.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(TAB_PROJECTS) }
@@ -102,16 +101,17 @@ fun HomeScreen(vm: CamTrackViewModel, snack: SnackbarHostState, onAdd: () -> Uni
         },
     ) { pad ->
         when (tab) {
-            TAB_PROJECTS -> ProjectsTab(vm, projects, pad)
+            TAB_PROJECTS -> ProjectsTab(vm, projects, pad, onPreview)
             else -> AboutTab(vm, pad)
         }
     }
 }
 
 @Composable
-private fun ProjectsTab(vm: CamTrackViewModel, projects: List<Project>, pad: PaddingValues) {
+private fun ProjectsTab(vm: CamTrackViewModel, projects: List<Project>, pad: PaddingValues, onPreview: (Project) -> Unit) {
     val ctx = LocalContext.current
     var confirmDelete by remember { mutableStateOf<Project?>(null) }
+    var shareTarget by remember { mutableStateOf<Project?>(null) }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -138,9 +138,11 @@ private fun ProjectsTab(vm: CamTrackViewModel, projects: List<Project>, pad: Pad
             }
         }
         items(projects, key = { it.json.toString() }) { p ->
-            ProjectCard(ctx, p, onDelete = { confirmDelete = p })
+            ProjectCard(ctx, p, onPreview = { onPreview(p) }, onShare = { shareTarget = p }, onDelete = { confirmDelete = p })
         }
     }
+
+    shareTarget?.let { p -> ShareDialog(vm, p, onDismiss = { shareTarget = null }) }
 
     confirmDelete?.let { p ->
         AlertDialog(
@@ -159,7 +161,7 @@ private fun ProjectsTab(vm: CamTrackViewModel, projects: List<Project>, pad: Pad
 }
 
 @Composable
-private fun ProjectCard(ctx: Context, p: Project, onDelete: () -> Unit) {
+private fun ProjectCard(ctx: Context, p: Project, onPreview: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit) {
     Card(
         Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -180,7 +182,10 @@ private fun ProjectCard(ctx: Context, p: Project, onDelete: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            IconButton(onClick = { TrackExporter.share(ctx, p.video, p.json) }) {
+            IconButton(onClick = onPreview) {
+                Icon(CubeIcon, contentDescription = "3D preview")
+            }
+            IconButton(onClick = onShare) {
                 Icon(Icons.Filled.Share, contentDescription = "Share")
             }
             IconButton(onClick = onDelete) {

@@ -14,6 +14,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kintil555.camtrack.BuildConfig
 import com.kintil555.camtrack.track.AddonExporter
+import com.kintil555.camtrack.track.LocalShareServer
 import com.kintil555.camtrack.track.Project
 import com.kintil555.camtrack.track.ProjectRepo
 import com.kintil555.camtrack.track.TrackExporter
@@ -44,6 +45,8 @@ data class UiState(
     val lastJson: Uri? = null,
     val message: String? = null,
     val messageIsAddon: Boolean = false,
+    /** True: the message has no Share action (it is not about the last recording). */
+    val plainMessage: Boolean = false,
     val addonUri: Uri? = null,
     val ar: Boolean = false,
 )
@@ -164,7 +167,61 @@ class CamTrackViewModel : ViewModel() {
 
     fun onTap(u: Float, v: Float) = engine.tap(u, v)
 
-    fun consumeMessage() = _ui.update { it.copy(message = null, messageIsAddon = false) }
+    fun consumeMessage() = _ui.update { it.copy(message = null, messageIsAddon = false, plainMessage = false) }
+
+    /** Copies a project (json + video) to Download/Exports/CamTrack. */
+    fun saveToDownloads(ctx: Context, p: Project) {
+        val app = ctx.applicationContext
+        viewModelScope.launch {
+            val n = withContext(Dispatchers.IO) { TrackExporter.saveToDownloads(app, p) }
+            _ui.update {
+                it.copy(
+                    message = if (n > 0) "Saved $n file(s) to Download/Exports/CamTrack" else "Failed to save to Downloads",
+                    plainMessage = true,
+                )
+            }
+        }
+    }
+
+    private var server: LocalShareServer? = null
+    private var serverStarting = false
+    private val _wifi = MutableStateFlow<List<String>?>(null)
+
+    /** Addresses of the running Wi-Fi share server, or null when it is off. */
+    val wifi: StateFlow<List<String>?> = _wifi
+
+    fun startWifi(ctx: Context) {
+        if (server != null || serverStarting) return
+        serverStarting = true
+        val app = ctx.applicationContext
+        val list = _projects.value
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val ips = LocalShareServer.localIps()
+                    check(ips.isNotEmpty()) { "no network" }
+                    val s = LocalShareServer(app.contentResolver, list)
+                    val port = s.start()
+                    s to ips.map { "http://$it:$port/${s.token}/" }
+                }
+            }
+            serverStarting = false
+            res.onSuccess { (s, urls) ->
+                server = s
+                _wifi.value = urls
+            }.onFailure {
+                _ui.update { u ->
+                    u.copy(message = "Connect to Wi-Fi or turn on the hotspot first", plainMessage = true)
+                }
+            }
+        }
+    }
+
+    fun stopWifi() {
+        server?.stop()
+        server = null
+        _wifi.value = null
+    }
 
     /** Builds the Blender add-on zip and saves it to Downloads/CamTrack. */
     fun saveAddon(ctx: Context) {
@@ -265,6 +322,7 @@ class CamTrackViewModel : ViewModel() {
     }
 
     override fun onCleared() {
+        stopWifi()
         recording?.stop()
         engine.detachSensors()
         analysisExecutor.shutdown()

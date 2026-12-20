@@ -82,6 +82,44 @@ object TrackExporter {
         return uri
     }
 
+    private const val EXPORT_PATH = "Download/Exports/CamTrack/"
+
+    /**
+     * Copies a project's json (and video, if any) to Download/Exports/CamTrack so it can be picked up
+     * from any file manager or USB. Kept outside Download/CamTrack so the project list never shows duplicates.
+     * Returns how many files were written.
+     */
+    fun saveToDownloads(ctx: Context, p: Project): Int {
+        var n = 0
+        if (copyToDownloads(ctx, p.json, "${p.name}.json", "application/json")) n++
+        val v = p.video
+        if (v != null && copyToDownloads(ctx, v, "${p.name}.mp4", "video/mp4")) n++
+        return n
+    }
+
+    private fun copyToDownloads(ctx: Context, src: Uri, name: String, mime: String): Boolean = runCatching {
+        val r = ctx.contentResolver
+        val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        runCatching {
+            r.delete(
+                base,
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                arrayOf(name, "Download/Exports/CamTrack%"),
+            )
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, EXPORT_PATH)
+        }
+        val dst = r.insert(base, values) ?: return@runCatching false
+        val ok = r.openInputStream(src)?.use { i ->
+            r.openOutputStream(dst)?.use { o -> i.copyTo(o); true }
+        } ?: false
+        if (!ok) runCatching { r.delete(dst, null, null) }
+        ok
+    }.getOrDefault(false)
+
     fun share(ctx: Context, video: Uri?, json: Uri) {
         val uris = ArrayList<Uri>()
         if (video != null) uris.add(video)

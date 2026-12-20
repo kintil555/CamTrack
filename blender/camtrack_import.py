@@ -1,7 +1,7 @@
 bl_info = {
     "name": "CamTrack Import",
     "author": "kintil555",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (4, 2, 0),
     "location": "Movie Clip Editor > Sidebar > CamTrack",
     "description": "Import 2D tracks recorded by the CamTrack Android app as Blender motion tracking markers",
@@ -25,52 +25,117 @@ def load_session(path):
     return data
 
 
+STD_FPS = (23.976, 24.0, 25.0, 29.97, 30.0, 48.0, 50.0, 59.94, 60.0)
+
+
+def resolve_fps(clip, data, override=0.0):
+    """Frame rate of the clip, used to map recorded seconds to clip frames.
+
+    data["fps"] is the *analysis* rate of the phone (often 10-25), never the video rate, so it
+    must not be used for this. Order: manual override, Blender's own clip.fps, then the rate
+    implied by clip length / recorded duration snapped to a standard rate, then 30.
+    """
+    if override > 0:
+        return float(override)
+    fps = float(getattr(clip, "fps", 0.0) or 0.0)
+    if fps > 0:
+        return fps
+    dur = float(data.get("duration") or 0.0)
+    n = int(clip.frame_duration)
+    if dur > 0 and n > 1:
+        est = (n - 1) / dur
+        best = min(STD_FPS, key=lambda v: abs(v - est))
+        return best if abs(best - est) / best < 0.06 else est
+    return 30.0
+
+
 def _interp(ts, xs, ys, t):
-    """Linear interpolation of (x, y) at time t. ts is sorted ascending."""
+    """Cubic Hermite interpolation of (x, y) at time t. ts is sorted ascending.
+
+    Tangents are finite differences over the neighbouring samples, so the path stays smooth
+    when the phone analysed fewer frames than the video has (no linear corner cutting).
+    """
     i = bisect.bisect_left(ts, t)
     if i <= 0:
         return xs[0], ys[0]
     if i >= len(ts):
         return xs[-1], ys[-1]
     t0, t1 = ts[i - 1], ts[i]
-    a = 0.0 if t1 == t0 else (t - t0) / (t1 - t0)
-    return xs[i - 1] + (xs[i] - xs[i - 1]) * a, ys[i - 1] + (ys[i] - ys[i - 1]) * a
+    h = t1 - t0
+    if h <= 0:
+        return xs[i], ys[i]
+    s = (t - t0) / h
+
+    def tangent(k):
+        lo = max(k - 1, 0)
+        hi = min(k + 1, len(ts) - 1)
+        d = ts[hi] - ts[lo]
+        if d <= 0:
+            return 0.0, 0.0
+        return (xs[hi] - xs[lo]) / d, (ys[hi] - ys[lo]) / d
+
+    m0 = tangent(i - 1)
+    m1 = tangent(i)
+    s2 = s * s
+    s3 = s2 * s
+    h00 = 2 * s3 - 3 * s2 + 1
+    h10 = s3 - 2 * s2 + s
+    h01 = -2 * s3 + 3 * s2
+    h11 = s3 - s2
+    x = h00 * xs[i - 1] + h10 * h * m0[0] + h01 * xs[i] + h11 * h * m1[0]
+    y = h00 * ys[i - 1] + h10 * h * m0[1] + h01 * ys[i] + h11 * h * m1[1]
+    return x, y
 
 
-def import_tracks(clip, data, offset=0, min_length=10, prefix="CT_", pattern_px=12.0):
+def _segments(ts, max_gap):
+    """Index ranges (a, b) of ts without a time gap larger than max_gap seconds."""
+    out, a = [], 0
+    for i in range(1, len(ts) + 1):
+        if i == len(ts) or ts[i] - ts[i - 1] > max_gap:
+            if i - a >= 2:
+                out.append((a, i))
+            a = i
+    return out
+
+
+def import_tracks(clip, data, offset=0, min_length=10, prefix="CT_", pattern_px=12.0, fps_override=0.0):
     """Create tracks with one marker per video frame. Returns the number of tracks created.
 
     JSON x/y are upright-normalized with origin top-left; Blender markers use
-    origin bottom-left, so y is flipped.
+    origin bottom-left, so y is flipped. Marker frames are clip frames (1 = first frame of
+    the clip), independent of the scene start frame. A track is split where the app lost
+    the pin, so interpolated markers never slide across a gap.
     """
-    fps = clip.fps if clip.fps > 0 else float(data.get("fps") or 30.0)
-    start = clip.frame_start
-    last = clip.frame_start + clip.frame_duration - 1
+    fps = resolve_fps(clip, data, fps_override)
+    src_fps = float(data.get("fps") or fps)
+    last = clip.frame_duration
     width, height = clip.size
     dx = pattern_px / max(width, 1)
     dy = pattern_px / max(height, 1)
     tracks = clip.tracking.tracks
     created = 0
+    max_gap = max(4.0 / fps, 3.5 / max(src_fps, 1.0))
 
     for tr in data["tracks"]:
-        ts, xs, ys = tr["t"], tr["x"], tr["y"]
-        if len(ts) < 2:
-            continue
-        f0 = int(math.ceil(ts[0] * fps - 1e-6))
-        f1 = int(math.floor(ts[-1] * fps + 1e-6))
-        frames = [f for f in range(f0, f1 + 1) if start <= start + f + offset <= last]
-        if len(frames) < min_length:
-            continue
-
-        track = tracks.new(name="%s%03d" % (prefix, tr["id"]), frame=start + frames[0] + offset)
-        for f in frames:
-            x, y = _interp(ts, xs, ys, f / fps)
-            m = track.markers.insert_frame(start + f + offset, co=(x, 1.0 - y))
-            m.pattern_corners = ((-dx, -dy), (dx, -dy), (dx, dy), (-dx, dy))
-            m.search_min = (-2.5 * dx, -2.5 * dy)
-            m.search_max = (2.5 * dx, 2.5 * dy)
-        track.select = False
-        created += 1
+        all_t, all_x, all_y = tr["t"], tr["x"], tr["y"]
+        segs = _segments(all_t, max_gap)
+        for si, (a, b) in enumerate(segs):
+            ts, xs, ys = all_t[a:b], all_x[a:b], all_y[a:b]
+            f0 = int(math.ceil(ts[0] * fps - 1e-6))
+            f1 = int(math.floor(ts[-1] * fps + 1e-6))
+            frames = [f for f in range(f0, f1 + 1) if 1 <= 1 + f + offset <= last]
+            if len(frames) < min_length:
+                continue
+            name = "%s%03d" % (prefix, tr["id"]) + ("_%d" % si if len(segs) > 1 else "")
+            track = tracks.new(name=name, frame=1 + frames[0] + offset)
+            for f in frames:
+                x, y = _interp(ts, xs, ys, f / fps)
+                m = track.markers.insert_frame(1 + f + offset, co=(x, 1.0 - y))
+                m.pattern_corners = ((-dx, -dy), (dx, -dy), (dx, dy), (-dx, dy))
+                m.search_min = (-2.5 * dx, -2.5 * dy)
+                m.search_max = (2.5 * dx, 2.5 * dy)
+            track.select = False
+            created += 1
     return created
 
 
@@ -80,6 +145,17 @@ def apply_camera_settings(clip, focal_mm, sensor_mm):
         cam.sensor_width = sensor_mm
     if focal_mm > 0:
         cam.focal_length = focal_mm
+
+
+def refine_intrinsics(clip):
+    """Let the solver fit focal length (phone zoom/crop is rarely known exactly)."""
+    st = clip.tracking.settings
+    for name in ("refine_intrinsics_focal_length", "use_keyframe_selection"):
+        if hasattr(st, name):
+            try:
+                setattr(st, name, True)
+            except (AttributeError, TypeError):
+                pass
 
 
 def pick_keyframes(clip, key_gap):
@@ -119,6 +195,13 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
     sensor_mm: FloatProperty(name="Sensor width (mm)", description="0 keeps the current value", default=0.0, min=0.0)
     solve: BoolProperty(name="Solve camera", description="Run camera solve after import", default=False)
     setup_scene: BoolProperty(name="Setup tracking scene", description="Create camera, constraints and background after a solve", default=False)
+    fps_override: FloatProperty(
+        name="Clip FPS",
+        description="0 = detect automatically. Set it if the markers drift against the video over time",
+        default=0.0,
+        min=0.0,
+    )
+    refine_focal: BoolProperty(name="Refine focal length", description="Let the solver adjust focal length", default=True)
     key_gap: IntProperty(name="Keyframe gap", description="Frames between solver keyframes A and B", default=30, min=5)
 
     @classmethod
@@ -134,9 +217,11 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
             self.report({"ERROR"}, "Cannot read file: %s" % e)
             return {"CANCELLED"}
 
-        n = import_tracks(clip, data, self.offset, self.min_length, self.prefix)
+        n = import_tracks(clip, data, self.offset, self.min_length, self.prefix, fps_override=self.fps_override)
         apply_camera_settings(clip, self.focal_mm, self.sensor_mm)
-        msg = "Imported %d tracks" % n
+        if self.refine_focal:
+            refine_intrinsics(clip)
+        msg = "Imported %d tracks @ %.3f fps" % (n, resolve_fps(clip, data, self.fps_override))
 
         if self.solve and n >= 8:
             keys = pick_keyframes(clip, self.key_gap)

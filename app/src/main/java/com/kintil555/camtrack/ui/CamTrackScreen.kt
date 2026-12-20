@@ -194,7 +194,7 @@ private suspend fun bindCamera(
             ResolutionSelector.Builder()
                 .setAspectRatioStrategy(ratio)
                 .setResolutionStrategy(
-                    ResolutionStrategy(Size(640, 360), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER),
+                    ResolutionStrategy(Size(960, 540), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER),
                 )
                 .build(),
         )

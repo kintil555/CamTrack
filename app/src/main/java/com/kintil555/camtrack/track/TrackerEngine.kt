@@ -56,17 +56,23 @@ class SessionSnapshot(
 
 class TrackerEngine : ImageAnalysis.Analyzer {
 
-    /** x/y: raw tracked position (buffer px). fx/fy: filtered output. */
+    /**
+     * x/y: tracked position (buffer px). It is shown and recorded as is: every frame is
+     * locked to the anchor patch at sub-pixel level, so there is no lagging display filter.
+     */
     private class P(val id: Int, var x: Float, var y: Float) {
         var anchor: LkTracker.Anchor? = null
         var sinceAnchor = 0
-        var vx = 0f // px per frame, damped, used as the next frame's initial guess
+        var vx = 0f // px per frame, damped, fallback initial guess when no global model exists
         var vy = 0f
+        var sx = 0f // px per second, smoothed, only used to lead the overlay
+        var sy = 0f
         var age = 0
-        val ex = OneEuro()
-        val ey = OneEuro()
-        var fx = x
-        var fy = y
+        var lost = 0 // >0: not measured, position is predicted by the global motion model
+        var cx = 0f // LK candidate for this frame (valid when hasCand)
+        var cy = 0f
+        var cRel = 0f
+        var hasCand = false
     }
 
     private sealed interface Cmd {
@@ -94,6 +100,24 @@ class TrackerEngine : ImageAnalysis.Analyzer {
     private var lastTs = 0L
     private var prevTsForDt = 0L
     private var fpsEma = 0f
+
+    // Global (camera) motion: similarity q = a*p + b, a = ar + i*ai. m* = this step, l* = last step.
+    private var mAr = 1f
+    private var mAi = 0f
+    private var mBx = 0f
+    private var mBy = 0f
+    private var mOk = false
+    private var lAr = 1f
+    private var lAi = 0f
+    private var lBx = 0f
+    private var lBy = 0f
+    private var lOk = false
+    private var lastDt = 1f / 30f
+    private var rng = 0x2545F491
+    private var sx = FloatArray(128)
+    private var sy = FloatArray(128)
+    private var tx = FloatArray(128)
+    private var ty = FloatArray(128)
 
     private val lock = Any()
     private var recordPending = false
@@ -127,8 +151,43 @@ class TrackerEngine : ImageAnalysis.Analyzer {
             recording = false
             recordPending = false
             val fps = if (recSeconds > 0f) recFrames / recSeconds else 0f
-            return SessionSnapshot(session.values.filter { it.n >= 2 }, recFrames, recSeconds, fps)
+            // A gap is "pin was lost", not "phone is slow": scale it with the real frame interval.
+            val gap = maxOf(SEG_GAP, 4f * recSeconds / maxOf(recFrames - 1, 1))
+            return SessionSnapshot(
+                session.values.filter { it.n >= 2 }.onEach { smooth(it, gap) },
+                recFrames,
+                recSeconds,
+                fps,
+            )
         }
+    }
+
+    /**
+     * Zero-phase 3-tap [1 2 1]/4 smoothing of a finished track: removes the last sub-pixel
+     * tracking noise without lag or flattening real motion. Runs per contiguous segment;
+     * segments break at gaps longer than [gap] seconds.
+     */
+    private fun smooth(td: TrackData, gap: Float) {
+        var a = 0
+        while (a < td.n) {
+            var b = a + 1
+            while (b < td.n && td.t[b] - td.t[b - 1] <= gap) b++
+            if (b - a >= 3) {
+                td.x = smoothSeg(td.x, a, b)
+                td.y = smoothSeg(td.y, a, b)
+            }
+            a = b
+        }
+    }
+
+    private fun smoothSeg(src: FloatArray, a: Int, b: Int): FloatArray {
+        val out = src.copyOf()
+        for (i in a until b) {
+            val m1 = src[maxOf(i - 1, a)]
+            val p1 = src[minOf(i + 1, b - 1)]
+            out[i] = (m1 + 2f * src[i] + p1) * 0.25f
+        }
+        return out
     }
 
     override fun analyze(image: ImageProxy) {
@@ -152,6 +211,8 @@ class TrackerEngine : ImageAnalysis.Analyzer {
             lastRot = rot
             pins.clear()
             havePrev = false
+            lOk = false
+            mOk = false
         }
         prev.ensure(w, h)
         cur.ensure(w, h)
@@ -168,11 +229,13 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         val dt = if (prevTsForDt != 0L && ts > prevTsForDt) (ts - prevTsForDt) / 1e9f else 1f / 30f
         prevTsForDt = ts
 
-        if (havePrev && pins.isNotEmpty()) trackAll()
+        if (havePrev && pins.isNotEmpty()) trackAll(dt, w, h)
 
         val cap = maxPins
         while (pins.size > cap) pins.removeAt(pins.size - 1)
-        if (autoPins && pins.size < cap && (pins.isEmpty() || frameIdx % 8 == 0)) {
+        // Refill fast while the pin set is thin, lazily once it is healthy.
+        val every = if (pins.size < cap * 6 / 10) 2 else 8
+        if (autoPins && pins.size < cap && (pins.isEmpty() || frameIdx % every == 0)) {
             val ex = FloatArray(pins.size * 2)
             pins.forEachIndexed { i, p ->
                 ex[2 * i] = p.x
@@ -186,12 +249,11 @@ class TrackerEngine : ImageAnalysis.Analyzer {
             }
         }
 
+        // Display and recording both use the anchored position of this exact frame: no filter
+        // lag, so a pin stays glued to its feature. Velocity only leads the overlay.
         val upright = pins.map { p ->
-            p.fx = p.ex.filter(p.x, dt)
-            p.fy = p.ey.filter(p.y, dt)
-            val (u, v) = toUpright(p.fx, p.fy, w, h, rot)
-            // Velocity (px/s -> normalized/s) via a small probe step along it.
-            val (u2, v2) = toUpright(p.fx + p.ex.velocity * VEL_PROBE, p.fy + p.ey.velocity * VEL_PROBE, w, h, rot)
+            val (u, v) = toUpright(p.x, p.y, w, h, rot)
+            val (u2, v2) = toUpright(p.x + p.sx * VEL_PROBE, p.y + p.sy * VEL_PROBE, w, h, rot)
             p.age++
             Pin(p.id, u, v, (u2 - u) / VEL_PROBE, (v2 - v) / VEL_PROBE, p.age)
         }
@@ -205,8 +267,10 @@ class TrackerEngine : ImageAnalysis.Analyzer {
                     recordPending = false
                 }
                 val t = (ts - t0) / 1e9f
-                for (p in upright) {
-                    session.getOrPut(p.id) { TrackData(p.id) }.add(t, p.u, p.v)
+                for (p in pins) {
+                    if (p.lost > 0) continue // predicted, not measured: leave a gap
+                    val (u, v) = toUpright(p.x, p.y, w, h, rot)
+                    session.getOrPut(p.id) { TrackData(p.id) }.add(t, u, v)
                 }
                 recFrames++
                 recSeconds = t
@@ -230,40 +294,216 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         return p
     }
 
-    private fun trackAll() {
-        val it = pins.iterator()
-        while (it.hasNext()) {
-            val p = it.next()
-            if (!lk.trackChecked(prev, cur, p.x, p.y, p.vx, p.vy)) {
-                it.remove()
-                continue
-            }
-            var nx = lk.rx
-            var ny = lk.ry
-            if (lk.resid > MAX_TRACK_RESID) {
-                it.remove()
-                continue
-            }
-            // Drift control: pull the frame-to-frame result back onto the original patch.
-            // If the patch no longer matches (lighting/rotation), accept the LK result and
-            // re-anchor there instead.
-            val a = p.anchor
-            if (a != null && lk.refine(a, cur, nx, ny) && lk.resid < MAX_ANCHOR_RESID) {
-                nx = lk.rx
-                ny = lk.ry
-                if (++p.sinceAnchor >= REANCHOR_FRAMES) {
-                    p.anchor = lk.makeAnchor(cur, nx, ny) ?: a
-                    p.sinceAnchor = 0
-                }
-            } else {
-                p.anchor = lk.makeAnchor(cur, nx, ny)
-                p.sinceAnchor = 0
-            }
-            p.vx = 0.5f * p.vx + 0.5f * (nx - p.x)
-            p.vy = 0.5f * p.vy + 0.5f * (ny - p.y)
-            p.x = nx
-            p.y = ny
+    private fun place(p: P, nx: Float, ny: Float, dt: Float) {
+        val dx = nx - p.x
+        val dy = ny - p.y
+        p.vx = 0.5f * p.vx + 0.5f * dx
+        p.vy = 0.5f * p.vy + 0.5f * dy
+        val inv = 1f / dt.coerceIn(1f / 240f, 0.2f)
+        p.sx = 0.5f * p.sx + 0.5f * dx * inv
+        p.sy = 0.5f * p.sy + 0.5f * dy * inv
+        p.x = nx
+        p.y = ny
+        p.lost = 0
+    }
+
+    private fun trackAll(dt: Float, w: Int, h: Int) {
+        val ratio = (dt / lastDt).coerceIn(0.25f, 4f)
+        val n0 = pins.size
+        if (sx.size < n0) {
+            val m = n0 + 64
+            sx = FloatArray(m); sy = FloatArray(m); tx = FloatArray(m); ty = FloatArray(m)
         }
+
+        // Phase A: LK candidate for every live pin. Camera motion is smooth, so last step's
+        // global motion is the best initial guess.
+        var n = 0
+        for (p in pins) {
+            p.hasCand = false
+            if (p.lost > 0) continue
+            val gx: Float
+            val gy: Float
+            if (lOk) {
+                gx = (lAr * p.x - lAi * p.y + lBx - p.x) * ratio
+                gy = (lAi * p.x + lAr * p.y + lBy - p.y) * ratio
+            } else {
+                gx = p.vx
+                gy = p.vy
+            }
+            if (lk.trackChecked(prev, cur, p.x, p.y, gx, gy) && lk.rel < TRACK_REL) {
+                p.cx = lk.rx
+                p.cy = lk.ry
+                p.cRel = lk.rel
+                p.hasCand = true
+                sx[n] = p.x; sy[n] = p.y; tx[n] = p.cx; ty[n] = p.cy
+                n++
+            }
+        }
+
+        mOk = fitModel(n)
+        if (!mOk && lOk) { // blurry frame: keep coasting on the previous camera motion
+            mAr = lAr; mAi = lAi; mBx = lBx; mBy = lBy
+            mOk = true
+        }
+
+        // Phase B: decide each pin's final position. A candidate is trusted when the anchor
+        // patch confirms it, or when the camera model agrees with it. Anything else is not
+        // allowed to move the pin (no silent drift): it coasts on the model and re-acquires.
+        for (p in pins) {
+            if (!mOk) {
+                p.lost = DEAD
+                continue
+            }
+            val pmx = mAr * p.x - mAi * p.y + mBx
+            val pmy = mAi * p.x + mAr * p.y + mBy
+            val a = p.anchor
+            var done = false
+            if (p.hasCand) {
+                val dev = hypot(p.cx - pmx, p.cy - pmy)
+                if (a != null && lk.refine(a, cur, p.cx, p.cy) && lk.rel < ANCHOR_REL) {
+                    val rx = lk.rx
+                    val ry = lk.ry
+                    place(p, rx, ry, dt)
+                    if (++p.sinceAnchor >= REANCHOR_FRAMES) {
+                        p.anchor = lk.makeAnchor(cur, rx, ry) ?: a
+                        p.sinceAnchor = 0
+                    }
+                    done = true
+                } else if (dev <= TRUST_DEV && p.cRel < REANCHOR_REL) {
+                    // Anchor is stale (scale, rotation, light) but the camera model agrees.
+                    place(p, p.cx, p.cy, dt)
+                    p.anchor = lk.makeAnchor(cur, p.cx, p.cy) ?: a
+                    p.sinceAnchor = 0
+                    done = true
+                }
+            }
+            if (!done && a != null && lk.refine(a, cur, pmx, pmy, COAST_SHIFT) && lk.rel < ANCHOR_REL) {
+                place(p, lk.rx, lk.ry, dt)
+                done = true
+            }
+            if (!done) {
+                p.x = pmx
+                p.y = pmy
+                p.vx = 0f
+                p.vy = 0f
+                p.sx = 0f
+                p.sy = 0f
+                p.lost++
+            }
+        }
+        pins.removeAll {
+            it.lost >= DEAD || it.lost > MAX_COAST ||
+                it.x < MARGIN || it.y < MARGIN || it.x > w - MARGIN - 1f || it.y > h - MARGIN - 1f
+        }
+
+        if (mOk) {
+            lAr = mAr; lAi = mAi; lBx = mBx; lBy = mBy
+            lOk = true
+        } else {
+            lOk = false
+        }
+        lastDt = dt.coerceIn(1f / 240f, 0.2f)
+    }
+
+    private fun rnd(n: Int): Int {
+        var x = rng
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        rng = x
+        return (x and 0x7fffffff) % n
+    }
+
+    /** Median translation fallback (few pins). */
+    private fun medianShift(n: Int): Boolean {
+        if (n < 1) return false
+        val dx = FloatArray(n) { tx[it] - sx[it] }
+        val dy = FloatArray(n) { ty[it] - sy[it] }
+        dx.sort()
+        dy.sort()
+        mAr = 1f
+        mAi = 0f
+        mBx = dx[n / 2]
+        mBy = dy[n / 2]
+        return true
+    }
+
+    /** Robust similarity (scale+rotation+translation) from sx,sy -> tx,ty via RANSAC + LS refit. */
+    private fun fitModel(n: Int): Boolean {
+        if (n < 4) return medianShift(n)
+        var bestCnt = 0
+        var bAr = 1f
+        var bAi = 0f
+        var bBx = 0f
+        var bBy = 0f
+        for (it in 0 until RANSAC_ITERS) {
+            val i = rnd(n)
+            val j = rnd(n)
+            if (i == j) continue
+            val dpx = sx[i] - sx[j]
+            val dpy = sy[i] - sy[j]
+            val den = dpx * dpx + dpy * dpy
+            if (den < MIN_PAIR_D2) continue
+            val dqx = tx[i] - tx[j]
+            val dqy = ty[i] - ty[j]
+            val ar = (dqx * dpx + dqy * dpy) / den
+            val ai = (dqy * dpx - dqx * dpy) / den
+            val s2 = ar * ar + ai * ai
+            if (s2 < 0.64f || s2 > 1.5625f) continue
+            val bx = tx[i] - (ar * sx[i] - ai * sy[i])
+            val by = ty[i] - (ai * sx[i] + ar * sy[i])
+            var c = 0
+            for (k in 0 until n) {
+                val ex = ar * sx[k] - ai * sy[k] + bx - tx[k]
+                val ey = ai * sx[k] + ar * sy[k] + by - ty[k]
+                if (ex * ex + ey * ey < INLIER_D2) c++
+            }
+            if (c > bestCnt) {
+                bestCnt = c; bAr = ar; bAi = ai; bBx = bx; bBy = by
+            }
+        }
+        if (bestCnt < 3) return medianShift(n)
+
+        // Least-squares refit on the inliers of the best hypothesis.
+        var cnt = 0
+        var pcx = 0f
+        var pcy = 0f
+        var qcx = 0f
+        var qcy = 0f
+        for (k in 0 until n) {
+            val ex = bAr * sx[k] - bAi * sy[k] + bBx - tx[k]
+            val ey = bAi * sx[k] + bAr * sy[k] + bBy - ty[k]
+            if (ex * ex + ey * ey < INLIER_D2) {
+                pcx += sx[k]; pcy += sy[k]; qcx += tx[k]; qcy += ty[k]
+                cnt++
+            }
+        }
+        pcx /= cnt; pcy /= cnt; qcx /= cnt; qcy /= cnt
+        var numR = 0f
+        var numI = 0f
+        var den = 0f
+        for (k in 0 until n) {
+            val ex = bAr * sx[k] - bAi * sy[k] + bBx - tx[k]
+            val ey = bAi * sx[k] + bAr * sy[k] + bBy - ty[k]
+            if (ex * ex + ey * ey >= INLIER_D2) continue
+            val dpx = sx[k] - pcx
+            val dpy = sy[k] - pcy
+            val dqx = tx[k] - qcx
+            val dqy = ty[k] - qcy
+            numR += dpx * dqx + dpy * dqy
+            numI += dpx * dqy - dpy * dqx
+            den += dpx * dpx + dpy * dpy
+        }
+        if (den < 1f) return medianShift(n)
+        val ar = numR / den
+        val ai = numI / den
+        val s2 = ar * ar + ai * ai
+        if (s2 < 0.64f || s2 > 1.5625f) return medianShift(n)
+        mAr = ar
+        mAi = ai
+        mBx = qcx - (ar * pcx - ai * pcy)
+        mBy = qcy - (ai * pcx + ar * pcy)
+        return true
     }
 
     private fun drainCommands(w: Int, h: Int, rot: Int) {
@@ -276,7 +516,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
                     val hit = pins.minByOrNull { hypot(it.x - bx, it.y - by) }
                     if (hit != null && hypot(hit.x - bx, hit.y - by) <= radius) {
                         pins.remove(hit)
-                    } else if (bx in 4f..(w - 5f) && by in 4f..(h - 5f)) {
+                    } else if (bx in MARGIN..(w - MARGIN - 1f) && by in MARGIN..(h - MARGIN - 1f)) {
                         pins.add(newPin(bx, by))
                     }
                 }
@@ -286,10 +526,20 @@ class TrackerEngine : ImageAnalysis.Analyzer {
 
     companion object {
         private const val LEVELS = 3
-        private const val MAX_TRACK_RESID = 25f
-        private const val MAX_ANCHOR_RESID = 12f
+        private const val TRACK_REL = 0.8f // max LK residual relative to patch contrast
+        private const val ANCHOR_REL = 0.5f // anchor match accepted below this
+        private const val REANCHOR_REL = 0.35f // LK-only match may renew a stale anchor below this
+        private const val TRUST_DEV = 2.0f // px: LK candidate this close to the camera model is trusted
+        private const val MARGIN = 10f
         private const val REANCHOR_FRAMES = 45
         private const val VEL_PROBE = 0.001f
+        private const val RANSAC_ITERS = 32
+        private const val INLIER_D2 = 9f // 3 px
+        private const val MIN_PAIR_D2 = 900f // sample pairs at least 30 px apart
+        private const val COAST_SHIFT = 4f
+        private const val MAX_COAST = 6
+        private const val DEAD = 1000
+        private const val SEG_GAP = 0.15f
 
         /** Buffer pixel coords -> upright normalized coords (rotation is clockwise). */
         fun toUpright(x: Float, y: Float, w: Int, h: Int, rot: Int): Pair<Float, Float> = when (rot) {

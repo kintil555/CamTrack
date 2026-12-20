@@ -1,0 +1,78 @@
+package com.kintil555.camtrack.track
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+
+object TrackExporter {
+
+    /**
+     * JSON consumed by blender/camtrack_import.py.
+     * x/y are normalized to the upright video frame, origin top-left.
+     */
+    fun toJson(s: SessionSnapshot, video: String?, orientation: String): String {
+        val portrait = orientation == "portrait"
+        val sb = StringBuilder(s.tracks.sumOf { it.n } * 24 + 256)
+        sb.append("{\"format\":\"camtrack\",\"version\":1")
+        sb.append(",\"video\":").append(if (video == null) "null" else "\"$video\"")
+        sb.append(",\"orientation\":\"").append(orientation).append('"')
+        sb.append(",\"aspect_w\":").append(if (portrait) 9 else 16)
+        sb.append(",\"aspect_h\":").append(if (portrait) 16 else 9)
+        sb.append(",\"fps\":").append(r(s.fps))
+        sb.append(",\"duration\":").append(r(s.duration))
+        sb.append(",\"frames\":").append(s.frames)
+        sb.append(",\"tracks\":[")
+        s.tracks.forEachIndexed { i, tr ->
+            if (i > 0) sb.append(',')
+            sb.append("{\"id\":").append(tr.id)
+            arr(sb, "t", tr.t, tr.n)
+            arr(sb, "x", tr.x, tr.n)
+            arr(sb, "y", tr.y, tr.n)
+            sb.append('}')
+        }
+        sb.append("]}")
+        return sb.toString()
+    }
+
+    private fun r(v: Float): String = (Math.round(v * 100000f) / 100000f).toString()
+
+    private fun arr(sb: StringBuilder, key: String, a: FloatArray, n: Int) {
+        sb.append(",\"").append(key).append("\":[")
+        for (i in 0 until n) {
+            if (i > 0) sb.append(',')
+            sb.append(r(a[i]))
+        }
+        sb.append(']')
+    }
+
+    /** Saves JSON to Downloads/CamTrack via MediaStore. */
+    fun saveJson(ctx: Context, name: String, json: String): Uri? {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.json")
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/CamTrack")
+        }
+        val resolver = ctx.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+        resolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) } ?: return null
+        return uri
+    }
+
+    fun share(ctx: Context, video: Uri?, json: Uri) {
+        val uris = ArrayList<Uri>()
+        if (video != null) uris.add(video)
+        uris.add(json)
+        val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, "Share CamTrack").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(chooser)
+    }
+}

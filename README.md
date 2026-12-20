@@ -1,0 +1,32 @@
+# CamTrack
+
+Android app (Kotlin, Jetpack Compose, Material 3, CameraX) that tracks handheld camera motion with pins and exports 2D tracks for Blender's Movie Clip Editor.
+
+## Workflow
+
+1. Open the app. Pick **Portrait** or **Landscape** (locked while recording).
+2. Pins appear automatically (Shi-Tomasi corners, pyramidal Lucas-Kanade tracking). Tap the video to add a pin, tap a pin to remove it. Adjust **Max pins**.
+3. Press the red button to record. Press again to stop.
+   - Video: `Movies/CamTrack/CamTrack_<time>.mp4`
+   - Tracks: `Download/CamTrack/CamTrack_<time>.json`
+4. **Share** both files to your PC.
+5. Blender: install `blender/camtrack_import.py` (Preferences > Add-ons > Install from Disk). Open the video in the Movie Clip Editor, then Sidebar > CamTrack > **Import CamTrack JSON**.
+   Optional: set focal length / sensor width, enable **Solve camera**.
+
+Coordinates are normalized, so the JSON also fits a higher-quality copy of the same video with the same framing.
+If markers lag the video, use **Frame offset**.
+
+## Build
+
+CI (`.github/workflows/build.yml`) builds a debug APK on every push; download it from the run's artifacts. Tags `v*` attach the APK to a release.
+
+Local: Android Studio, or `gradle assembleDebug` (JDK 17, Gradle 8.13).
+
+## JSON format
+
+```
+{"format":"camtrack","version":1,"video":"x.mp4","orientation":"portrait",
+ "aspect_w":9,"aspect_h":16,"fps":30.0,"duration":12.3,"frames":370,
+ "tracks":[{"id":1,"t":[sec...],"x":[0..1...],"y":[0..1...]}]}
+```
+`x`,`y`: upright frame, origin top-left.

@@ -1,0 +1,156 @@
+package com.kintil555.camtrack.ui
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.kintil555.camtrack.track.TrackExporter
+import com.kintil555.camtrack.track.TrackerEngine
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class Orientation { Portrait, Landscape }
+
+data class UiState(
+    val orientation: Orientation = Orientation.Portrait,
+    val recording: Boolean = false,
+    val autoPins: Boolean = true,
+    val maxPins: Int = 60,
+    val videoOk: Boolean = true,
+    val lastVideo: Uri? = null,
+    val lastJson: Uri? = null,
+    val message: String? = null,
+)
+
+class CamTrackViewModel : ViewModel() {
+
+    val engine = TrackerEngine()
+    val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui
+
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var recording: Recording? = null
+    private var currentName = ""
+    private var currentOrientation = Orientation.Portrait
+
+    fun setVideoCapture(vc: VideoCapture<Recorder>?) {
+        videoCapture = vc
+        _ui.update { it.copy(videoOk = vc != null) }
+    }
+
+    fun setOrientation(o: Orientation) {
+        if (_ui.value.recording) return
+        _ui.update { it.copy(orientation = o) }
+    }
+
+    fun setAutoPins(on: Boolean) {
+        engine.autoPins = on
+        _ui.update { it.copy(autoPins = on) }
+    }
+
+    fun setMaxPins(n: Int) {
+        engine.maxPins = n
+        _ui.update { it.copy(maxPins = n) }
+    }
+
+    fun clearPins() = engine.clear()
+
+    fun onTap(u: Float, v: Float) = engine.tap(u, v)
+
+    fun consumeMessage() = _ui.update { it.copy(message = null) }
+
+    fun toggleRecord(ctx: Context) {
+        if (_ui.value.recording) {
+            val r = recording
+            if (r != null) r.stop() else finish(ctx.applicationContext, null)
+            return
+        }
+        val app = ctx.applicationContext
+        currentName = "CamTrack_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        currentOrientation = _ui.value.orientation
+        _ui.update { it.copy(recording = true, lastVideo = null, lastJson = null) }
+
+        val vc = videoCapture
+        if (vc == null) {
+            engine.beginRecording()
+            return
+        }
+        val cv = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, currentName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/CamTrack")
+        }
+        val opts = MediaStoreOutputOptions.Builder(
+            app.contentResolver,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+        ).setContentValues(cv).build()
+
+        recording = vc.output.prepareRecording(app, opts)
+            .start(ContextCompat.getMainExecutor(app)) { event ->
+                when (event) {
+                    is VideoRecordEvent.Start -> engine.beginRecording()
+                    is VideoRecordEvent.Finalize -> {
+                        recording = null
+                        if (event.hasError()) {
+                            _ui.update { it.copy(message = "Video error ${event.error}") }
+                        }
+                        val uri = if (event.hasError()) null else event.outputResults.outputUri
+                        finish(app, uri)
+                    }
+                    else -> Unit
+                }
+            }
+    }
+
+    private fun finish(app: Context, video: Uri?) {
+        val snap = engine.endRecording()
+        val name = currentName
+        val orientation = currentOrientation
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                val json = TrackExporter.toJson(
+                    snap,
+                    if (video != null) "$name.mp4" else null,
+                    if (orientation == Orientation.Portrait) "portrait" else "landscape",
+                )
+                TrackExporter.saveJson(app, name, json)
+            }
+            _ui.update {
+                it.copy(
+                    recording = false,
+                    lastVideo = video,
+                    lastJson = saved,
+                    message = if (saved != null) {
+                        "Saved ${snap.tracks.size} tracks, ${snap.frames} frames"
+                    } else {
+                        "Failed to save JSON"
+                    },
+                )
+            }
+        }
+    }
+
+    override fun onCleared() {
+        recording?.stop()
+        analysisExecutor.shutdown()
+    }
+}

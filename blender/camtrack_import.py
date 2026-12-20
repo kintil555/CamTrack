@@ -37,40 +37,54 @@ def _interp(ts, xs, ys, t):
     return xs[i - 1] + (xs[i] - xs[i - 1]) * a, ys[i - 1] + (ys[i] - ys[i - 1]) * a
 
 
+def _segments(ts, max_gap):
+    """Index ranges (a, b) of ts without a time gap larger than max_gap seconds."""
+    out, a = [], 0
+    for i in range(1, len(ts) + 1):
+        if i == len(ts) or ts[i] - ts[i - 1] > max_gap:
+            if i - a >= 2:
+                out.append((a, i))
+            a = i
+    return out
+
+
 def import_tracks(clip, data, offset=0, min_length=10, prefix="CT_", pattern_px=12.0):
     """Create tracks with one marker per video frame. Returns the number of tracks created.
 
     JSON x/y are upright-normalized with origin top-left; Blender markers use
-    origin bottom-left, so y is flipped.
+    origin bottom-left, so y is flipped. Marker frames are clip frames (1 = first frame of
+    the clip), independent of the scene start frame. A track is split where the app lost
+    the pin, so interpolated markers never slide across a gap.
     """
     fps = clip.fps if clip.fps > 0 else float(data.get("fps") or 30.0)
-    start = clip.frame_start
-    last = clip.frame_start + clip.frame_duration - 1
+    last = clip.frame_duration
     width, height = clip.size
     dx = pattern_px / max(width, 1)
     dy = pattern_px / max(height, 1)
     tracks = clip.tracking.tracks
     created = 0
+    max_gap = 4.0 / fps
 
     for tr in data["tracks"]:
-        ts, xs, ys = tr["t"], tr["x"], tr["y"]
-        if len(ts) < 2:
-            continue
-        f0 = int(math.ceil(ts[0] * fps - 1e-6))
-        f1 = int(math.floor(ts[-1] * fps + 1e-6))
-        frames = [f for f in range(f0, f1 + 1) if start <= start + f + offset <= last]
-        if len(frames) < min_length:
-            continue
-
-        track = tracks.new(name="%s%03d" % (prefix, tr["id"]), frame=start + frames[0] + offset)
-        for f in frames:
-            x, y = _interp(ts, xs, ys, f / fps)
-            m = track.markers.insert_frame(start + f + offset, co=(x, 1.0 - y))
-            m.pattern_corners = ((-dx, -dy), (dx, -dy), (dx, dy), (-dx, dy))
-            m.search_min = (-2.5 * dx, -2.5 * dy)
-            m.search_max = (2.5 * dx, 2.5 * dy)
-        track.select = False
-        created += 1
+        all_t, all_x, all_y = tr["t"], tr["x"], tr["y"]
+        segs = _segments(all_t, max_gap)
+        for si, (a, b) in enumerate(segs):
+            ts, xs, ys = all_t[a:b], all_x[a:b], all_y[a:b]
+            f0 = int(math.ceil(ts[0] * fps - 1e-6))
+            f1 = int(math.floor(ts[-1] * fps + 1e-6))
+            frames = [f for f in range(f0, f1 + 1) if 1 <= 1 + f + offset <= last]
+            if len(frames) < min_length:
+                continue
+            name = "%s%03d" % (prefix, tr["id"]) + ("_%d" % si if len(segs) > 1 else "")
+            track = tracks.new(name=name, frame=1 + frames[0] + offset)
+            for f in frames:
+                x, y = _interp(ts, xs, ys, f / fps)
+                m = track.markers.insert_frame(1 + f + offset, co=(x, 1.0 - y))
+                m.pattern_corners = ((-dx, -dy), (dx, -dy), (dx, dy), (-dx, dy))
+                m.search_min = (-2.5 * dx, -2.5 * dy)
+                m.search_max = (2.5 * dx, 2.5 * dy)
+            track.select = False
+            created += 1
     return created
 
 

@@ -145,8 +145,37 @@ class TrackerEngine : ImageAnalysis.Analyzer {
             recording = false
             recordPending = false
             val fps = if (recSeconds > 0f) recFrames / recSeconds else 0f
-            return SessionSnapshot(session.values.filter { it.n >= 2 }, recFrames, recSeconds, fps)
+            return SessionSnapshot(session.values.filter { it.n >= 2 }.onEach { smooth(it) }, recFrames, recSeconds, fps)
         }
+    }
+
+    /**
+     * Zero-phase 5-tap binomial smoothing of a finished track (no lag, unlike a live filter).
+     * Runs per contiguous segment; segments break at gaps longer than [SEG_GAP] seconds.
+     */
+    private fun smooth(td: TrackData) {
+        var a = 0
+        while (a < td.n) {
+            var b = a + 1
+            while (b < td.n && td.t[b] - td.t[b - 1] <= SEG_GAP) b++
+            if (b - a >= 5) {
+                td.x = smoothSeg(td.x, a, b)
+                td.y = smoothSeg(td.y, a, b)
+            }
+            a = b
+        }
+    }
+
+    private fun smoothSeg(src: FloatArray, a: Int, b: Int): FloatArray {
+        val out = src.copyOf()
+        for (i in a until b) {
+            val m2 = src[maxOf(i - 2, a)]
+            val m1 = src[maxOf(i - 1, a)]
+            val p1 = src[minOf(i + 1, b - 1)]
+            val p2 = src[minOf(i + 2, b - 1)]
+            out[i] = (m2 + 4f * m1 + 6f * src[i] + 4f * p1 + p2) / 16f
+        }
+        return out
     }
 
     override fun analyze(image: ImageProxy) {
@@ -492,6 +521,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         private const val COAST_SHIFT = 4f
         private const val MAX_COAST = 6
         private const val DEAD = 1000
+        private const val SEG_GAP = 0.15f
 
         /** Buffer pixel coords -> upright normalized coords (rotation is clockwise). */
         fun toUpright(x: Float, y: Float, w: Int, h: Int, rot: Int): Pair<Float, Float> = when (rot) {

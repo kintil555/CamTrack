@@ -92,6 +92,7 @@ class ArMeta {
     var tracking = false
     val q = FloatArray(4) // sensor-frame camera orientation x,y,z,w (OpenGL camera axes)
     val disp = FloatArray(7) // display-oriented pose: tx,ty,tz,qx,qy,qz,qw
+    var depth = 0f // median camera-space depth of ARCore's feature points (m), 0 = unknown
     var fx = 1f
     var fy = 1f
     var cx = 0f
@@ -176,6 +177,10 @@ class TrackerEngine : ImageAnalysis.Analyzer {
 
     /** Hold the recorded position while the phone is provably still (removes ARCore drift). */
     @Volatile var driftCorrection = true
+
+    /** Also correct vertical drift while moving, by checking ARCore's motion against the image parallax. */
+    @Volatile var visualFusion = true
+    private var zVis = 0f // smoothed per-frame vertical drift estimate, metres
     private val zOff = FloatArray(3) // ARCore position drift removed from recorded samples
     private val zHold = FloatArray(3)
     private var zStill = 0 // consecutive still frames
@@ -241,6 +246,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
             java.util.Arrays.fill(zOff, 0f)
             zStill = 0
             zHolding = false
+            zVis = 0f
             recordPending = true
             recording = true
         }
@@ -556,8 +562,54 @@ class TrackerEngine : ImageAnalysis.Analyzer {
                 zHolding = true
             }
             for (i in 0..2) zOff[i] = poseV[o + i] - zHold[i]
+            zVis = 0f
+        } else {
+            val s = visualUpError(o)
+            if (s.isNaN()) zVis *= VIS_DECAY else zVis += VIS_ALPHA * (s.coerceIn(-VIS_MAX, VIS_MAX) - zVis)
+            zOff[1] += zVis // ARCore world is y-up
         }
         for (i in 0..2) poseV[o + i] -= zOff[i]
+    }
+
+    /**
+     * Vertical drift ARCore added this frame, in metres along world up (NaN when it cannot be judged).
+     * ARCore's step (previous output -> this raw pose minus the drift removed so far) is turned into
+     * the image shift it should cause at the image centre, 1/depth scaled with the median depth of
+     * ARCore's feature points. The measured shift (tracked pins) minus the rotation-only shift is
+     * the real parallax. The difference, projected on world up, is the drift.
+     * Skipped when the scene is not trusted: few live pins, no depth, camera pitched steeply, or
+     * ARCore reports fast vertical motion (a real crane move must not be argued with).
+     */
+    private fun visualUpError(o: Int): Float {
+        val m = curMeta ?: return Float.NaN
+        val z = m.depth
+        if (!visualFusion || poseN == 0 || !relOk || !mOk) return Float.NaN
+        if (z < DEPTH_MIN || z > DEPTH_MAX || fpx <= 1f) return Float.NaN
+        var live = 0
+        for (p in pins) if (p.lost == 0) live++
+        if (live < MIN_VISUAL_PINS) return Float.NaN
+        val ux = rCur[3]
+        val uy = rCur[4]
+        val n2 = ux * ux + uy * uy // up vector in image axes: how much of "up" lies in the image plane
+        if (n2 < 0.25f) return Float.NaN
+        val p = (poseN - 1) * 7
+        val d0 = poseV[o] - zOff[0] - poseV[p]
+        val d1 = poseV[o + 1] - zOff[1] - poseV[p + 1]
+        val d2 = poseV[o + 2] - zOff[2] - poseV[p + 2]
+        if (abs(d1) > MAX_VISUAL_DY) return Float.NaN
+        // ARCore step in image axes (x right, y down, z forward): rCur^T * d
+        val dix = rCur[0] * d0 + rCur[3] * d1 + rCur[6] * d2
+        val diy = rCur[1] * d0 + rCur[4] * d1 + rCur[7] * d2
+        val cx = lastW * 0.5f
+        val cy = lastH * 0.5f
+        if (!gyroPredict(cx, cy, lastW, lastH)) return Float.NaN
+        val qx = mAr * cx - mAi * cy + mBx
+        val qy = mAi * cx + mAr * cy + mBy
+        val k = z / fpx // metres per pixel at that depth
+        // True camera step = -(parallax) * k. Error = ARCore step - true step.
+        val ex = dix + (qx - pr[0]) * k
+        val ey = diy + (qy - pr[1]) * k
+        return (ex * ux + ey * uy) / n2
     }
 
     /** Stores ARCore's display-oriented camera pose (position + rotation) for this frame. */
@@ -830,6 +882,13 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         private const val TRACK_REL = 0.8f // max LK residual relative to patch contrast
         private const val ANCHOR_REL = 0.5f // anchor match accepted below this
         private const val REANCHOR_REL = 0.35f // LK-only match may renew a stale anchor below this
+        private const val DEPTH_MIN = 0.3f // m: median feature depth range for the parallax check
+        private const val DEPTH_MAX = 12f
+        private const val MIN_VISUAL_PINS = 12
+        private const val MAX_VISUAL_DY = 0.004f // m per frame (~12 cm/s): faster vertical motion is trusted as real
+        private const val VIS_ALPHA = 0.08f // smoothing of the per-frame drift estimate
+        private const val VIS_DECAY = 0.9f
+        private const val VIS_MAX = 0.01f // m per frame
         private const val STILL_FRAMES = 4 // consecutive still frames before the position is held
         private const val STILL_PX = 0.6f // px per frame: image translation under this counts as still
         private const val STILL_SCALE = 0.003f // similarity scale/rotation under this counts as still

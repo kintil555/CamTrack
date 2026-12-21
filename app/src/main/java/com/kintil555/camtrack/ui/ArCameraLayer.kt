@@ -184,6 +184,7 @@ class ArRenderer(
         val d = cam.displayOrientedPose
         d.getTranslation(meta.disp, 0)
         d.getRotationQuaternion(meta.disp, 3)
+        meta.depth = medianDepth(frame, cam)
         val ii = cam.imageIntrinsics
         meta.fx = ii.focalLength[0]
         meta.fy = ii.focalLength[1]
@@ -208,6 +209,38 @@ class ArRenderer(
 
         if (rec != null) drawToRecorder(frame.timestamp)
         handleStop()
+    }
+
+    private val depthTmp = FloatArray(MAX_DEPTH_POINTS)
+
+    /** Median distance along the view axis of ARCore's confident feature points, 0 when too few. */
+    private fun medianDepth(frame: Frame, cam: com.google.ar.core.Camera): Float {
+        val pc = try {
+            frame.acquirePointCloud()
+        } catch (e: Exception) {
+            return 0f
+        }
+        try {
+            val b = pc.points
+            val total = b.remaining() / 4
+            val fwd = cam.pose.zAxis // camera +Z (backwards) in world
+            val t = cam.pose.translation
+            var n = 0
+            var i = 0
+            while (i < total && n < MAX_DEPTH_POINTS) {
+                val o = b.position() + i * 4
+                if (b.get(o + 3) >= MIN_POINT_CONF) {
+                    val d = -((b.get(o) - t[0]) * fwd[0] + (b.get(o + 1) - t[1]) * fwd[1] + (b.get(o + 2) - t[2]) * fwd[2])
+                    if (d > 0.05f) depthTmp[n++] = d
+                }
+                i++
+            }
+            if (n < MIN_DEPTH_POINTS) return 0f
+            java.util.Arrays.sort(depthTmp, 0, n)
+            return depthTmp[n / 2]
+        } finally {
+            pc.release()
+        }
     }
 
     private fun drawBackground() {
@@ -357,6 +390,9 @@ class ArRenderer(
     }
 
     companion object {
+        private const val MAX_DEPTH_POINTS = 512
+        private const val MIN_DEPTH_POINTS = 12
+        private const val MIN_POINT_CONF = 0.4f
         private const val VS = "attribute vec4 aPos; attribute vec2 aUv; varying vec2 vUv;" +
             "void main(){ gl_Position = aPos; vUv = aUv; }"
         private const val FS = "#extension GL_OES_EGL_image_external : require\n" +

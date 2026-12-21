@@ -18,6 +18,7 @@ Android app (Kotlin, Jetpack Compose, Material 3, CameraX) that tracks handheld 
 Tapping **Share** first asks which app or platform the export is for:
 - **Blender**: CamTrack JSON + video, imported with the CamTrack add-on (the options below).
 - **Viontri (web)**: a `.miframes` camera animation (position and rotation, 1 m = 16 Viontri units) plus the recording's video for the 3D scene. Put the camera at the origin with no rotation (any name), select it and use **Apply Preset**. Do not import CamTrack's `.json` in Viontri (it is not a model; Viontri answers "Unrecognized JSON model format"). After export CamTrack shows the camera FOV and the video plane size to use. Needs a recording with camera motion (ARCore or gyro). Pose glitches (duplicate timestamps, position spikes) are removed and position is smoothed before converting.
+- **Mine-imator**: a `.miframes` camera animation (absolute position, rotation and vertical FOV, 1 m = 16 units, z-up) plus the video. Add a camera in Mine-imator, select it, move the marker to the start and drop the file on the window. Set the project size to the video's aspect ratio. Written from Mine-imator's own source (keyframe format and camera rotation order).
 - **Prisma 3D**: a `.prisma` project with one camera and its animation clip (left-handed y-up, Z mirrored). Open it in Prisma 3D. Needs a recording with camera motion.
 
 Viontri and Prisma files are written to `Download/Exports/CamTrack/` and then handed to the share sheet (or only saved, with **Save to Downloads**).
@@ -78,6 +79,7 @@ Aplikasi Android (Kotlin, Jetpack Compose, Material 3, CameraX) untuk melacak pe
 Saat mengetuk **Share**, pilih dulu aplikasi atau platform tujuan:
 - **Blender**: JSON CamTrack + video, diimpor dengan add-on CamTrack.
 - **Viontri (web)**: animasi kamera `.miframes` (posisi dan rotasi, 1 m = 16 unit Viontri). Letakkan kamera di titik asal tanpa rotasi, beri nama `Camera`, pilih, lalu impor file.
+- **Mine-imator**: animasi kamera `.miframes` (posisi absolut, rotasi, dan FOV vertikal, 1 m = 16 unit, sumbu Z ke atas) beserta videonya. Tambah kamera di Mine-imator, pilih, taruh marker di awal, lalu seret file ke jendela. Samakan ukuran proyek dengan rasio video.
 - **Prisma 3D**: proyek `.prisma` berisi satu kamera beserta klip animasinya. Buka di Prisma 3D.
 
 Viontri dan Prisma membutuhkan rekaman yang memiliki gerakan kamera (ARCore atau gyro).

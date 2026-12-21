@@ -159,6 +159,11 @@ class CamTrackViewModel : ViewModel() {
         _ui.update { it.copy(ar = s != null, videoOk = s != null || videoCapture != null) }
     }
 
+    /** Tells the user the phone cannot record video together with tracking. */
+    fun videoUnsupported() {
+        _ui.update { it.copy(message = "This phone cannot record video while tracking. Tracking data only.", plainMessage = true) }
+    }
+
     fun setVideoCapture(vc: VideoCapture<Recorder>?) {
         videoCapture = vc
         _ui.update { it.copy(videoOk = vc != null) }

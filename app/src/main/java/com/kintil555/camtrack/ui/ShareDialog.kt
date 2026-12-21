@@ -48,7 +48,10 @@ fun ShareDialog(vm: CamTrackViewModel, p: Project, onDismiss: () -> Unit) {
     DisposableEffect(Unit) { onDispose { vm.stopWifi() } }
 
     var target by remember { mutableStateOf<ExportTarget?>(null) }
+    var showHowTo by remember { mutableStateOf(false) }
     val t = target
+
+    if (showHowTo && t != null) HowToUseDialog(t) { showHowTo = false }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -68,6 +71,7 @@ fun ShareDialog(vm: CamTrackViewModel, p: Project, onDismiss: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    TextButton(onClick = { showHowTo = true }) { Text("How to use in ${t.label}") }
                     ShareOption(Icons.Filled.Share, "Share to apps") {
                         vm.exportShare(ctx, t, p.json, p.video, p.name)
                         onDismiss()

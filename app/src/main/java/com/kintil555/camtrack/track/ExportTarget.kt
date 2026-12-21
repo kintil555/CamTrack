@@ -10,6 +10,7 @@ enum class ExportTarget(
     val subtitle: String,
     val extension: String,
     val tip: String,
+    val steps: List<String>,
 ) {
     BLENDER(
         "Blender",
@@ -17,14 +18,30 @@ enum class ExportTarget(
         "CamTrack JSON + video (Blender add-on)",
         "json",
         "Import the JSON with the CamTrack add-on in Blender.",
+        listOf(
+            "Install the add-on once: in CamTrack open About > Blender add-on > Download .zip, copy it to your PC, then in Blender go to Preferences > Add-ons > Install from Disk.",
+            "Send the recording to your PC: tap Share to apps or Save to Downloads, or use Share over Wi-Fi.",
+            "In Blender press N in the 3D Viewport (or Movie Clip Editor) and open the CamTrack tab.",
+            "Tap Import CamTrack JSON and pick the file, or paste the phone address and tap Fetch from phone (Wi-Fi).",
+            "For the 2D tracks, open the video in the Movie Clip Editor first.",
+        ),
     ),
     VIONTRI(
         "Viontri (web)",
         R.drawable.ic_platform_viontri,
         "Camera animation (.miframes)",
         "miframes",
-        "In Viontri, put the camera at the origin with no rotation, select it and import the .miframes file. " +
-            "The camera must be named \"${ViontriExporter.PART_NAME}\".",
+        "Import the .miframes file in Viontri, then right-click the camera > Apply Preset. " +
+            "Camera must be at the origin and named \"${ViontriExporter.PART_NAME}\".",
+        listOf(
+            "In Viontri add a camera, set its position to 0, 0, 0 and its rotation to 0, and name it \"${ViontriExporter.PART_NAME}\". The animation is added on top of the camera's current position and rotation.",
+            "In CamTrack tap Share to apps or Save to Downloads (saved to Download/Exports/CamTrack/). Move the .miframes file to the device where you use Viontri.",
+            "In Viontri drag and drop the .miframes file onto the window, or open the Library and tap Import File from Device.",
+            "Move the playhead to the frame where the animation should start (usually 0).",
+            "Right-click (long-press on a touch screen) the camera in the Outliner and choose Apply Preset...",
+            "Pick the file name in the list (it has a file-up icon). A Success message appears and keyframes are added to the camera, one per frame.",
+            "Press Play. Only position and rotation are animated; the camera's field of view is not part of the .miframes format.",
+        ),
     ),
     PRISMA(
         "Prisma 3D",
@@ -32,5 +49,12 @@ enum class ExportTarget(
         "Project with camera + animation (.prisma)",
         "prisma",
         "Open the .prisma file in Prisma 3D. It holds one camera with the tracked animation clip.",
+        listOf(
+            "In CamTrack tap Share to apps or Save to Downloads (saved to Download/Exports/CamTrack/). Move the .prisma file to the device where you use Prisma 3D.",
+            "Open the .prisma file in Prisma 3D (share it to the app, or open it from the project list).",
+            "The project has one camera. Select it and play its animation clip named \"Animasi\".",
+            "The camera is in a left-handed y-up scene (Z is mirrored from ARCore) with the field of view of the recording, in metres.",
+            "This export was reverse-engineered from a sample project and has not been tested in every Prisma 3D version; if the camera looks flipped, tell me.",
+        ),
     ),
 }

@@ -522,6 +522,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
     /** Stores ARCore's display-oriented camera pose (position + rotation) for this frame. */
     private fun recordPose(t: Float, m: ArMeta) {
         if (!m.tracking) return
+        if (poseN > 0 && t <= poseT[poseN - 1]) return // duplicate ARCore timestamp
         if (poseN == poseT.size) {
             poseT = poseT.copyOf(poseN * 2)
             poseV = poseV.copyOf(poseN * 14)

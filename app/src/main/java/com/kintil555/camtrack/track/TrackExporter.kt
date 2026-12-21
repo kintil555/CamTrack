@@ -97,7 +97,7 @@ object TrackExporter {
         return n
     }
 
-    private fun copyToDownloads(ctx: Context, src: Uri, name: String, mime: String): Boolean = runCatching {
+    fun copyToDownloads(ctx: Context, src: Uri, name: String, mime: String): Boolean = runCatching {
         val r = ctx.contentResolver
         val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         runCatching {

@@ -3,6 +3,7 @@ package com.kintil555.camtrack.track
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -172,6 +173,13 @@ class TrackerEngine : ImageAnalysis.Analyzer {
     private var poseT = FloatArray(256)
     private var poseV = FloatArray(256 * 7)
     private var poseN = 0
+
+    /** Hold the recorded position while the phone is provably still (removes ARCore drift). */
+    @Volatile var driftCorrection = true
+    private val zOff = FloatArray(3) // ARCore position drift removed from recorded samples
+    private val zHold = FloatArray(3)
+    private var zStill = 0 // consecutive still frames
+    private var zHolding = false
     @Volatile var fovH = 0f
     @Volatile var fovV = 0f
 
@@ -230,6 +238,9 @@ class TrackerEngine : ImageAnalysis.Analyzer {
             recSeconds = 0f
             rotN = 0
             poseN = 0
+            java.util.Arrays.fill(zOff, 0f)
+            zStill = 0
+            zHolding = false
             recordPending = true
             recording = true
         }
@@ -519,6 +530,36 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         rotN++
     }
 
+    /** True when the image shows no camera translation: a similarity of ~identity (or none measurable). */
+    private fun imageStill(): Boolean {
+        if (!mOk) return true // nothing to measure (blank wall) while the IMU says still: the drift case
+        return hypot(mBx, mBy) < STILL_PX && abs(mAr - 1f) < STILL_SCALE && abs(mAi) < STILL_SCALE
+    }
+
+    /**
+     * Zero-velocity update on the recorded ARCore position. ARCore can keep reporting TRACKING
+     * while its position slowly drifts (typically downward, on plain scenes). When the IMU says the
+     * phone is still and the image does not move, the position is held at its last value; the
+     * drift ARCore reported meanwhile is kept in [zOff] and removed from every later sample,
+     * so the path stays continuous. [o] is the sample's offset in [poseV].
+     */
+    private fun applyStillness(o: Int) {
+        val still = driftCorrection && motion?.isStill() == true && imageStill()
+        if (still) zStill++ else {
+            zStill = 0
+            zHolding = false
+        }
+        if (zStill >= STILL_FRAMES) {
+            if (!zHolding) {
+                val src = if (poseN > 0) (poseN - 1) * 7 else o
+                System.arraycopy(poseV, src, zHold, 0, 3)
+                zHolding = true
+            }
+            for (i in 0..2) zOff[i] = poseV[o + i] - zHold[i]
+        }
+        for (i in 0..2) poseV[o + i] -= zOff[i]
+    }
+
     /** Stores ARCore's display-oriented camera pose (position + rotation) for this frame. */
     private fun recordPose(t: Float, m: ArMeta) {
         if (!m.tracking) return
@@ -529,6 +570,7 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         }
         val o = poseN * 7
         System.arraycopy(m.disp, 0, poseV, o, 7)
+        applyStillness(o)
         if (poseN > 0) {
             val q = (poseN - 1) * 7 + 3
             val dot = poseV[q] * poseV[o + 3] + poseV[q + 1] * poseV[o + 4] + poseV[q + 2] * poseV[o + 5] + poseV[q + 3] * poseV[o + 6]
@@ -788,6 +830,9 @@ class TrackerEngine : ImageAnalysis.Analyzer {
         private const val TRACK_REL = 0.8f // max LK residual relative to patch contrast
         private const val ANCHOR_REL = 0.5f // anchor match accepted below this
         private const val REANCHOR_REL = 0.35f // LK-only match may renew a stale anchor below this
+        private const val STILL_FRAMES = 4 // consecutive still frames before the position is held
+        private const val STILL_PX = 0.6f // px per frame: image translation under this counts as still
+        private const val STILL_SCALE = 0.003f // similarity scale/rotation under this counts as still
         private const val TRUST_DEV = 2.0f // px: LK candidate this close to the camera model is trusted
         private const val MARGIN = 10f
         private const val REANCHOR_FRAMES = 45

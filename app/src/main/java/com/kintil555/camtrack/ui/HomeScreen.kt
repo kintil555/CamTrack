@@ -64,15 +64,27 @@ fun HomeScreen(vm: CamTrackViewModel, snack: SnackbarHostState, onAdd: () -> Uni
     val ctx = LocalContext.current
     val projects by vm.projects.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(TAB_PROJECTS) }
+    var newProject by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vm.refreshProjects(ctx) }
+
+    if (newProject) {
+        NewProjectDialog(
+            onPick = {
+                vm.setPlatform(it)
+                newProject = false
+                onAdd()
+            },
+            onDismiss = { newProject = false },
+        )
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snack) },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = onAdd,
+                onClick = { newProject = true },
                 icon = { Icon(Icons.Filled.Add, contentDescription = null) },
                 text = { Text("Add") },
             )

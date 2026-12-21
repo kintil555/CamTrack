@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kintil555.camtrack.track.Pin
+import com.kintil555.camtrack.track.sharesVideo
 import kotlin.math.roundToInt
 
 /** Draw pins slightly ahead along their velocity to cancel preview-vs-analysis latency. */
@@ -143,7 +144,7 @@ fun TrackingScreen(vm: CamTrackViewModel, ui: UiState, snack: SnackbarHostState,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GlassButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", sideSize * 0.85f, enabled = !ui.recording, onClick = onClose)
-            StatusChip(ui.recording, eng.recSeconds, eng.pins.size, eng.fps, ui.videoOk)
+            StatusChip(ui.recording, eng.recSeconds, eng.pins.size, eng.fps, ui.videoOk && ui.platform.sharesVideo)
             GlassButton(Icons.Filled.Settings, "Settings", sideSize * 0.85f, onClick = { showSettings = true })
         }
 

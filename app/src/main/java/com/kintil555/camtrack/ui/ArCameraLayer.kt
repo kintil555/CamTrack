@@ -50,7 +50,8 @@ import kotlin.math.sqrt
 
 /** Records the AR camera picture (what the screen shows) to a video file. */
 interface VideoSink {
-    fun start(name: String)
+    /** Starts a recording; [video] false records tracking data only (no video file). */
+    fun start(name: String, video: Boolean = true)
     fun stop(onDone: (Uri?) -> Unit)
 }
 
@@ -108,8 +109,13 @@ class ArRenderer(
     private var recH = 0
     private var recT0 = 0L
 
-    override fun start(name: String) {
-        synchronized(lock) { reqStart = name }
+    @Volatile private var wantVideo = true
+
+    override fun start(name: String, video: Boolean) {
+        synchronized(lock) {
+            wantVideo = video
+            reqStart = name
+        }
     }
 
     override fun stop(onDone: (Uri?) -> Unit) {
@@ -231,7 +237,7 @@ class ArRenderer(
         // Field of view of the recorded frame (view crop), for the Blender camera.
         fovOf(frame)
         recT0 = frame.timestamp
-        if (!startRecorder(name)) cleanupRecorder()
+        if (wantVideo && !startRecorder(name)) cleanupRecorder()
         engine.beginRecording() // first processed frame == this frame == video time 0
     }
 
@@ -318,7 +324,7 @@ class ArRenderer(
             cb = reqStop ?: return
             reqStop = null
         }
-        val uri = recUri
+        val uri = if (rec != null) recUri else null // tracking-only recording: no video file to clean up
         val ok = rec != null && finishRecorder()
         cleanupRecorder()
         if (!ok && uri != null) runCatching { app.contentResolver.delete(uri, null, null) }
@@ -433,6 +439,7 @@ internal fun ArLayer(vm: CamTrackViewModel, session: Session, modifier: Modifier
 
     DisposableEffect(owner, session) {
         vm.setAr(renderer)
+        vm.engine.attachSensors(ctx) // IMU stillness detection removes ARCore position drift
         val obs = LifecycleEventObserver { _, e ->
             when (e) {
                 Lifecycle.Event.ON_RESUME -> {
@@ -454,6 +461,7 @@ internal fun ArLayer(vm: CamTrackViewModel, session: Session, modifier: Modifier
         onDispose {
             owner.lifecycle.removeObserver(obs)
             vm.setAr(null)
+            vm.engine.detachSensors()
             renderer.release()
             glView.onPause()
             runCatching { session.pause() }

@@ -20,7 +20,6 @@ import com.kintil555.camtrack.track.LocalShareServer
 import com.kintil555.camtrack.track.Project
 import com.kintil555.camtrack.track.ProjectRepo
 import com.kintil555.camtrack.track.TrackExporter
-import com.kintil555.camtrack.track.sharesVideo
 import com.kintil555.camtrack.update.UpdateState
 import com.kintil555.camtrack.update.Updater
 import com.kintil555.camtrack.track.TrackerEngine
@@ -208,8 +207,7 @@ class CamTrackViewModel : ViewModel() {
             }
             val file = res.uri
             if (file != null) {
-                // Viontri and Mine-imator need the footage too (video plane / compositing) to build the VFX shot.
-                PlatformExporter.share(app, target, file, if (target.sharesVideo) video else null)
+                PlatformExporter.share(app, target, file)
                 res.note?.let { n -> _ui.update { it.copy(message = n, plainMessage = true) } }
             } else {
                 _ui.update { it.copy(message = res.error ?: "Export failed", plainMessage = true) }
@@ -226,12 +224,7 @@ class CamTrackViewModel : ViewModel() {
         val app = ctx.applicationContext
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
-                PlatformExporter.exportToDownloads(app, target, p.json, p.name).also {
-                    val v = p.video
-                    if (it.uri != null && target.sharesVideo && v != null) {
-                        TrackExporter.copyToDownloads(app, v, "${p.name}.mp4", "video/mp4")
-                    }
-                }
+                PlatformExporter.exportToDownloads(app, target, p.json, p.name)
             }
             _ui.update {
                 it.copy(

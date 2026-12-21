@@ -3,7 +3,6 @@ package com.kintil555.camtrack.ui
 import android.content.Context
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,10 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -30,17 +26,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,13 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.kintil555.camtrack.BuildConfig
-import com.kintil555.camtrack.track.AddonExporter
 import com.kintil555.camtrack.track.Project
 import com.kintil555.camtrack.track.ProjectRepo
 import java.text.DateFormat
@@ -235,79 +224,5 @@ private fun ProjectCard(ctx: Context, p: Project, onPreview: () -> Unit, onShare
                 Icon(Icons.Filled.Delete, contentDescription = "Delete")
             }
         }
-    }
-}
-
-@Composable
-private fun AboutTab(vm: CamTrackViewModel, pad: PaddingValues) {
-    val ctx = LocalContext.current
-    val uri = LocalUriHandler.current
-    val ui by vm.ui.collectAsStateWithLifecycle()
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(top = pad.calculateTopPadding() + 24.dp, bottom = pad.calculateBottomPadding() + 96.dp)
-            .padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.size(88.dp),
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    "CT",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Text("CamTrack", style = MaterialTheme.typography.headlineLarge)
-        Text(
-            "v${BuildConfig.VERSION_NAME}",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            "Record video and track points in real time. Export the tracks as JSON and import " +
-                "them into Blender with the add-on below.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(24.dp))
-
-        Card(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Blender add-on", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Saves ${AddonExporter.ZIP_NAME} to Downloads/CamTrack. Copy it to your PC, then in " +
-                        "Blender: Edit > Preferences > Add-ons > Install from Disk, pick the zip, and " +
-                        "enable \"CamTrack Import\". Use it in Movie Clip Editor > Sidebar > CamTrack.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = { vm.saveAddon(ctx) }) { Text("Download .zip") }
-                    OutlinedButton(
-                        onClick = { ui.addonUri?.let { AddonExporter.share(ctx, it) } },
-                        enabled = ui.addonUri != null,
-                    ) { Text("Share") }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-        FilledTonalButton(onClick = { vm.checkUpdate(silent = false) }) { Text("Check for updates") }
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = { uri.openUri("https://github.com/kintil555/CamTrack") }) { Text("GitHub") }
     }
 }

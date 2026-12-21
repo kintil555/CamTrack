@@ -70,7 +70,7 @@ private const val TAB_PROJECTS = 0
 private const val TAB_ABOUT = 1
 
 @Composable
-fun HomeScreen(vm: CamTrackViewModel, snack: SnackbarHostState, onAdd: () -> Unit, onPreview: (Project) -> Unit) {
+fun HomeScreen(vm: CamTrackViewModel, snack: SnackbarHostState, onAdd: () -> Unit, onPreview: (Project) -> Unit, onMocap: () -> Unit) {
     val ctx = LocalContext.current
     val projects by vm.projects.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(TAB_PROJECTS) }
@@ -105,14 +105,14 @@ fun HomeScreen(vm: CamTrackViewModel, snack: SnackbarHostState, onAdd: () -> Uni
         },
     ) { pad ->
         when (tab) {
-            TAB_PROJECTS -> ProjectsTab(vm, projects, pad, onPreview)
+            TAB_PROJECTS -> ProjectsTab(vm, projects, pad, onPreview, onMocap)
             else -> AboutTab(vm, pad)
         }
     }
 }
 
 @Composable
-private fun ProjectsTab(vm: CamTrackViewModel, projects: List<Project>, pad: PaddingValues, onPreview: (Project) -> Unit) {
+private fun ProjectsTab(vm: CamTrackViewModel, projects: List<Project>, pad: PaddingValues, onPreview: (Project) -> Unit, onMocap: () -> Unit) {
     val ctx = LocalContext.current
     var confirmDelete by remember { mutableStateOf<Project?>(null) }
     var shareTarget by remember { mutableStateOf<Project?>(null) }
@@ -131,6 +131,24 @@ private fun ProjectsTab(vm: CamTrackViewModel, projects: List<Project>, pad: Pad
     ) {
         item {
             Text("Projects", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(bottom = 4.dp))
+        }
+        item {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            ) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Mocap (Beta)", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Record body motion, auto-smooth it and export a universal humanoid BVH.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    FilledTonalButton(onClick = onMocap) { Text("Open") }
+                }
+            }
         }
         if (projects.isEmpty()) {
             item {

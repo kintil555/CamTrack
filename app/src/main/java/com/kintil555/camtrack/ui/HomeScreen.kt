@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -41,6 +42,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kintil555.camtrack.BuildConfig
 import com.kintil555.camtrack.track.AddonExporter
 import com.kintil555.camtrack.track.Project
+import com.kintil555.camtrack.track.ProjectRepo
 import java.text.DateFormat
 import java.util.Date
 
@@ -113,6 +116,7 @@ private fun ProjectsTab(vm: CamTrackViewModel, projects: List<Project>, pad: Pad
     val ctx = LocalContext.current
     var confirmDelete by remember { mutableStateOf<Project?>(null) }
     var shareTarget by remember { mutableStateOf<Project?>(null) }
+    var renameTarget by remember { mutableStateOf<Project?>(null) }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -139,11 +143,37 @@ private fun ProjectsTab(vm: CamTrackViewModel, projects: List<Project>, pad: Pad
             }
         }
         items(projects, key = { it.json.toString() }) { p ->
-            ProjectCard(ctx, p, onPreview = { onPreview(p) }, onShare = { shareTarget = p }, onDelete = { confirmDelete = p })
+            ProjectCard(ctx, p, onPreview = { onPreview(p) }, onShare = { shareTarget = p }, onRename = { renameTarget = p }, onDelete = { confirmDelete = p })
         }
     }
 
     shareTarget?.let { p -> ShareDialog(vm, p, onDismiss = { shareTarget = null }) }
+
+    renameTarget?.let { p ->
+        var text by remember(p.json) { mutableStateOf(ProjectRepo.displayName(p.name)) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename project") },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    label = { Text("Name") },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = ProjectRepo.cleanName(text) != null,
+                    onClick = {
+                        vm.renameProject(ctx, p, text)
+                        renameTarget = null
+                    },
+                ) { Text("Rename") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } },
+        )
+    }
 
     confirmDelete?.let { p ->
         AlertDialog(
@@ -162,7 +192,7 @@ private fun ProjectsTab(vm: CamTrackViewModel, projects: List<Project>, pad: Pad
 }
 
 @Composable
-private fun ProjectCard(ctx: Context, p: Project, onPreview: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit) {
+private fun ProjectCard(ctx: Context, p: Project, onPreview: () -> Unit, onShare: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     Card(
         Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -187,6 +217,9 @@ private fun ProjectCard(ctx: Context, p: Project, onPreview: () -> Unit, onShare
             }
             IconButton(onClick = onPreview) {
                 Icon(CubeIcon, contentDescription = "3D preview")
+            }
+            IconButton(onClick = onRename) {
+                Icon(Icons.Filled.Edit, contentDescription = "Rename")
             }
             IconButton(onClick = onShare) {
                 Icon(Icons.Filled.Share, contentDescription = "Share")

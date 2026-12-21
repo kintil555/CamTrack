@@ -79,6 +79,15 @@ class CamTrackViewModel : ViewModel() {
         }
     }
 
+    fun renameProject(ctx: Context, p: Project, name: String) {
+        val app = ctx.applicationContext
+        viewModelScope.launch {
+            val err = withContext(Dispatchers.IO) { ProjectRepo.rename(app, p, name) }
+            if (err != null) _ui.update { it.copy(message = err, plainMessage = true) }
+            refreshProjects(app)
+        }
+    }
+
     private val _update = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val update: StateFlow<UpdateState> = _update
 

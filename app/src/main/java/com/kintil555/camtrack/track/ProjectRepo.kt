@@ -1,6 +1,7 @@
 package com.kintil555.camtrack.track
 
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
@@ -73,4 +74,54 @@ object ProjectRepo {
         runCatching { r.delete(p.json, null, null) }
         p.video?.let { v -> runCatching { r.delete(v, null, null) } }
     }
+
+    /** Prefix every project file carries so [list] can find it. */
+    const val PREFIX = "CamTrack_"
+
+    /** The part of a project name the user sees and edits. */
+    fun displayName(name: String): String = name.removePrefix(PREFIX)
+
+    /** Cleans user input into a file-safe project name, or null when nothing usable is left. */
+    fun cleanName(input: String): String? {
+        val t = input.trim().replace(Regex("[^\\p{L}\\p{N} _.-]"), "_").trim(' ', '.', '_').take(60)
+        return t.ifEmpty { null }
+    }
+
+    /**
+     * Renames a project: the track JSON and, if present, the paired video.
+     * Returns null on success or a short error message.
+     */
+    fun rename(ctx: Context, p: Project, input: String): String? {
+        val base = cleanName(input) ?: return "Enter a project name."
+        val newName = PREFIX + displayName(base)
+        if (newName == p.name) return null
+        val r = ctx.contentResolver
+        if (exists(ctx, MediaStore.Downloads.EXTERNAL_CONTENT_URI, "$newName.json", Environment.DIRECTORY_DOWNLOADS + "/CamTrack%")) {
+            return "A project named $newName already exists."
+        }
+        if (p.video != null && exists(ctx, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "$newName.mp4", "Movies/CamTrack%")) {
+            return "A video named $newName.mp4 already exists."
+        }
+        fun setName(uri: Uri, file: String): Boolean = runCatching {
+            r.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, file) }, null, null) > 0
+        }.getOrDefault(false)
+
+        if (!setName(p.json, "$newName.json")) return "Could not rename the project."
+        val video = p.video
+        if (video != null && !setName(video, "$newName.mp4")) {
+            setName(p.json, "${p.name}.json")
+            return "Could not rename the video."
+        }
+        return null
+    }
+
+    private fun exists(ctx: Context, base: Uri, displayName: String, pathLike: String): Boolean = runCatching {
+        ctx.contentResolver.query(
+            base,
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+            arrayOf(displayName, pathLike),
+            null,
+        )?.use { it.count > 0 } ?: false
+    }.getOrDefault(false)
 }

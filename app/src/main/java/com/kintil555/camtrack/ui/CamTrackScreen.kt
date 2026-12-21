@@ -249,20 +249,31 @@ private suspend fun bindCamera(
         .build()
         .also { it.setAnalyzer(vm.analysisExecutor, vm.engine) }
 
-    val recorder = Recorder.Builder()
-        .setQualitySelector(QualitySelector.fromOrderedList(listOf(Quality.HD, Quality.FHD, Quality.SD)))
-        .build()
-    val video = VideoCapture.Builder(recorder).setTargetRotation(rot).build()
+    fun videoCase(q: QualitySelector): VideoCapture<Recorder> =
+        VideoCapture.Builder(Recorder.Builder().setQualitySelector(q).build()).setTargetRotation(rot).build()
 
     val selector = CameraSelector.DEFAULT_BACK_CAMERA
-    provider.unbindAll()
-    try {
-        provider.bindToLifecycle(owner, selector, preview, analysis, video)
-        vm.setVideoCapture(video)
-    } catch (e: Exception) {
-        // Device cannot run preview + analysis + video together: track only.
+    // Some phones cannot run preview + analysis + video at HD/FHD together: retry lower qualities
+    // before giving up on video.
+    val tries = listOf(
+        QualitySelector.fromOrderedList(listOf(Quality.HD, Quality.FHD, Quality.SD)),
+        QualitySelector.from(Quality.SD),
+        QualitySelector.from(Quality.LOWEST),
+    )
+    for (q in tries) {
         provider.unbindAll()
-        provider.bindToLifecycle(owner, selector, preview, analysis)
-        vm.setVideoCapture(null)
+        val video = videoCase(q)
+        try {
+            provider.bindToLifecycle(owner, selector, preview, analysis, video)
+            vm.setVideoCapture(video)
+            return
+        } catch (e: Exception) {
+            // try the next quality
+        }
     }
+    // Device cannot run preview + analysis + video together: track only.
+    provider.unbindAll()
+    provider.bindToLifecycle(owner, selector, preview, analysis)
+    vm.setVideoCapture(null)
+    vm.videoUnsupported()
 }

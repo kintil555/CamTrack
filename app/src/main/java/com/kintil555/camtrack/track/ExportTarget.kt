@@ -44,6 +44,22 @@ enum class ExportTarget(
             "For VFX: add a plane, apply the shared video as its video texture, and size/place it as CamTrack shows (width x height, units in front of the camera). Put your 3D objects around it, then press Play.",
         ),
     ),
+    MINE_IMATOR(
+        "Mine-imator",
+        R.drawable.ic_platform_mineimator,
+        "Camera animation (.miframes) + video",
+        "miframes",
+        "Drop the .miframes on Mine-imator with a camera selected. It sets position, rotation and FOV.",
+        listOf(
+            "In CamTrack tap Share to apps or Save to Downloads (saved to Download/Exports/CamTrack/). Move the .miframes file and the video to your PC.",
+            "In Mine-imator set the project size to the video's aspect ratio (CamTrack shows it after export, e.g. 1920x1080 for 16:9).",
+            "Add a camera (Add > Camera) and select it in the timeline. Positions are absolute, so its starting position does not matter.",
+            "Move the timeline marker to the frame where the animation should start (usually 0).",
+            "Drag and drop the .miframes file onto the Mine-imator window. One keyframe per video frame is added to the camera, with position, rotation and field of view.",
+            "Set the project tempo to the video's frame rate (the file is rescaled if it differs). The camera starts where the recording started (ARCore origin) with the ground about 1.5 m below it, 1 m = 16 units.",
+            "For VFX, build your scene around the camera, render with a transparent background and composite the render over the video in a video editor.",
+        ),
+    ),
     PRISMA(
         "Prisma 3D",
         R.drawable.ic_platform_prisma,
@@ -59,3 +75,7 @@ enum class ExportTarget(
         ),
     ),
 }
+
+/** Targets that need the recording's video next to the converted file (to build or composite the shot). */
+val ExportTarget.sharesVideo: Boolean
+    get() = this == ExportTarget.VIONTRI || this == ExportTarget.MINE_IMATOR

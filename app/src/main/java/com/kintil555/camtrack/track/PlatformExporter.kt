@@ -34,6 +34,7 @@ object PlatformExporter {
         val bytes = runCatching {
             when (target) {
                 ExportTarget.VIONTRI -> ViontriExporter.toMiframes(path).toByteArray(Charsets.UTF_8)
+                ExportTarget.MINE_IMATOR -> MineImatorExporter.toMiframes(path).toByteArray(Charsets.UTF_8)
                 ExportTarget.PRISMA -> PrismaExporter.build(path, name)
                 ExportTarget.BLENDER -> ByteArray(0)
             }
@@ -62,7 +63,11 @@ object PlatformExporter {
             }
         }.getOrNull() ?: return Result(null, "Failed to save $fileName.", fileName)
         val saved = fixName(ctx, uri, fileName)
-        val note = if (target == ExportTarget.VIONTRI) ViontriExporter.setupInfo(path) else null
+        val note = when (target) {
+            ExportTarget.VIONTRI -> ViontriExporter.setupInfo(path)
+            ExportTarget.MINE_IMATOR -> MineImatorExporter.setupInfo(path)
+            else -> null
+        }
         return Result(uri, null, saved, note)
     }
 

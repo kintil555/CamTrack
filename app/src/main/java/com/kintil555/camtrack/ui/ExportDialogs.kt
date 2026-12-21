@@ -1,6 +1,13 @@
 package com.kintil555.camtrack.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
@@ -19,7 +26,13 @@ fun PlatformList(onPick: (ExportTarget) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ExportTarget.entries.forEach { t ->
             FilledTonalButton(onClick = { onPick(t) }, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth()) {
+                Image(
+                    painter = painterResource(t.icon),
+                    contentDescription = null,
+                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
                     Text(t.label, style = MaterialTheme.typography.titleSmall)
                     Text(t.subtitle, style = MaterialTheme.typography.bodySmall)
                 }

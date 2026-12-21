@@ -30,7 +30,7 @@ object CameraPathJson {
                 q[4 * i] = p[7 * i + 3]; q[4 * i + 1] = p[7 * i + 4]; q[4 * i + 2] = p[7 * i + 5]; q[4 * i + 3] = p[7 * i + 6]
             }
             val hfov = cam.optDouble("hfov", 0.0).toFloat().let { if (it > 0.01f) it else 1.0f }
-            return CameraPath(t, pos, q, hfov, aspect, fps)
+            return CameraPath(t, pos, q, hfov, aspect, fps).cleaned()
         }
 
         val rot = o.optJSONObject("rotation") ?: return null
@@ -51,7 +51,7 @@ object CameraPathJson {
         val ss = cam.optDouble("sensor_short_mm", 0.0)
         val sw = if (portrait) ss else sl
         val hfov = if (focal > 0.0 && sw > 0.0) (2.0 * atan(sw / (2.0 * focal))).toFloat() else 1.0f
-        return CameraPath(t, FloatArray(t.size * 3), out, hfov, aspect, fps).also { it.hasPosition = false }
+        return CameraPath(t, FloatArray(t.size * 3), out, hfov, aspect, fps).also { it.hasPosition = false }.cleaned()
     }
 
     private fun floats(a: JSONArray?): FloatArray {

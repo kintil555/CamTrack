@@ -39,6 +39,80 @@ class CameraPath(
     /** One resampled pose: position, unit quaternion, time in seconds counted from the first frame. */
     class Pose(val time: Float, val px: Float, val py: Float, val pz: Float, val qx: Float, val qy: Float, val qz: Float, val qw: Float)
 
+    /**
+     * Copy with the recording glitches removed, used by every converted export:
+     *  1. samples whose time does not advance are dropped (duplicate ARCore timestamps),
+     *  2. position spikes (tracking re-localisation, single bad frames) are replaced by the local
+     *     median (Hampel filter, per axis),
+     *  3. position is smoothed with a zero-phase 5-tap binomial filter per contiguous segment
+     *     (segments break at gaps longer than [MAX_GAP] s). Rotation is left alone: it comes from
+     *     the IMU and is already smooth.
+     */
+    fun cleaned(): CameraPath {
+        val keep = ArrayList<Int>(count)
+        for (i in 0 until count) {
+            if (keep.isEmpty() || t[i] > t[keep.last()] + MIN_DT) keep.add(i)
+        }
+        val n = keep.size
+        val nt = FloatArray(n) { t[keep[it]] }
+        val np = FloatArray(n * 3)
+        val nq = FloatArray(n * 4)
+        for (k in 0 until n) {
+            val i = keep[k]
+            System.arraycopy(pos, 3 * i, np, 3 * k, 3)
+            System.arraycopy(quat, 4 * i, nq, 4 * k, 4)
+        }
+        if (hasPosition && n >= 7) {
+            for (axis in 0 until 3) despike(np, n, axis)
+            var a = 0
+            while (a < n) {
+                var b = a + 1
+                while (b < n && nt[b] - nt[b - 1] <= MAX_GAP) b++
+                if (b - a >= 5) for (axis in 0 until 3) binomial5(np, axis, a, b)
+                a = b
+            }
+        }
+        return CameraPath(nt, np, nq, hfov, aspect, fps).also { it.hasPosition = hasPosition }
+    }
+
+    /** Hampel filter on one position axis: |x - median| > max(3 * 1.4826 * MAD, [MIN_SPIKE]) -> median. */
+    private fun despike(p: FloatArray, n: Int, axis: Int) {
+        val src = FloatArray(n) { p[3 * it + axis] }
+        val win = FloatArray(2 * HAMPEL_HALF + 1)
+        val dev = FloatArray(win.size)
+        for (i in 0 until n) {
+            val lo = maxOf(0, i - HAMPEL_HALF)
+            val hi = minOf(n - 1, i + HAMPEL_HALF)
+            val m = hi - lo + 1
+            for (j in 0 until m) win[j] = src[lo + j]
+            val med = median(win, m)
+            for (j in 0 until m) dev[j] = abs(src[lo + j] - med)
+            val mad = median(dev, m)
+            if (abs(src[i] - med) > maxOf(3f * 1.4826f * mad, MIN_SPIKE)) p[3 * i + axis] = med
+        }
+    }
+
+    /** Median of the first [m] entries of [a] (sorts them in place). */
+    private fun median(a: FloatArray, m: Int): Float {
+        java.util.Arrays.sort(a, 0, m)
+        return if (m % 2 == 1) a[m / 2] else 0.5f * (a[m / 2 - 1] + a[m / 2])
+    }
+
+    /** In-place [1 4 6 4 1]/16 on samples [a, b) of one axis; ends use odd reflection so a straight path stays straight. */
+    private fun binomial5(p: FloatArray, axis: Int, a: Int, b: Int) {
+        val len = b - a
+        val src = FloatArray(len) { p[3 * (a + it) + axis] }
+        fun at(i: Int): Float = when {
+            i < 0 -> 2f * src[0] - src[minOf(-i, len - 1)]
+            i >= len -> 2f * src[len - 1] - src[maxOf(2 * (len - 1) - i, 0)]
+            else -> src[i]
+        }
+        for (i in 0 until len) {
+            p[3 * (a + i) + axis] =
+                (at(i - 2) + 4f * at(i - 1) + 6f * at(i) + 4f * at(i + 1) + at(i + 2)) / 16f
+        }
+    }
+
     /** Resamples the path at [rate] frames per second, starting at frame 0 = first recorded sample. */
     fun resample(rate: Float): List<Pose> {
         if (count == 0 || rate <= 0f) return emptyList()
@@ -63,6 +137,11 @@ class CameraPath(
     }
 
     companion object {
+        private const val MIN_DT = 1e-4f
+        private const val MAX_GAP = 0.25f
+        private const val HAMPEL_HALF = 3
+        private const val MIN_SPIKE = 0.02f // metres: smaller deviations are noise, not glitches
+
         private fun lerp(a: Float, b: Float, k: Float) = a + (b - a) * k
 
         /** Shortest-arc slerp between quaternion a and b of [q] (x,y,z,w), normalised. */

@@ -12,7 +12,8 @@ object PlatformExporter {
     private const val EXPORT_PATH = "Download/Exports/CamTrack/"
     private const val MIME = "application/octet-stream"
 
-    class Result(val uri: Uri?, val error: String?, val fileName: String?)
+    /** [note] carries target specific setup hints (Viontri: camera FOV and video plane size). */
+    class Result(val uri: Uri?, val error: String?, val fileName: String?, val note: String? = null)
 
     /** Display name of a project json without the .json suffix. */
     fun projectName(ctx: Context, json: Uri): String = runCatching {
@@ -60,14 +61,43 @@ object PlatformExporter {
                 if (ok) dst else { runCatching { r.delete(dst, null, null) }; null }
             }
         }.getOrNull() ?: return Result(null, "Failed to save $fileName.", fileName)
-        return Result(uri, null, fileName)
+        val saved = fixName(ctx, uri, fileName)
+        val note = if (target == ExportTarget.VIONTRI) ViontriExporter.setupInfo(path) else null
+        return Result(uri, null, saved, note)
     }
 
-    fun share(ctx: Context, target: ExportTarget, file: Uri) {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "*/*"
-            putExtra(Intent.EXTRA_STREAM, file)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    /**
+     * MediaStore may append an extension (".bin") to a file whose MIME type is unknown, and Viontri
+     * only accepts names that end in ".miframes". Renames the entry back when that happened.
+     */
+    private fun fixName(ctx: Context, uri: Uri, wanted: String): String {
+        val r = ctx.contentResolver
+        val actual = runCatching {
+            r.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: return wanted
+        if (actual == wanted) return wanted
+        val ok = runCatching {
+            r.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, wanted) }, null, null) > 0
+        }.getOrDefault(false)
+        return if (ok) wanted else actual
+    }
+
+    /** Shares the converted [file] and, when given, the recording's [video] (footage for the 3D scene). */
+    fun share(ctx: Context, target: ExportTarget, file: Uri, video: Uri? = null) {
+        val send = if (video == null) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "*/*"
+                putExtra(Intent.EXTRA_STREAM, file)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(file, video))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
         ctx.startActivity(
             Intent.createChooser(send, "Share for ${target.label}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

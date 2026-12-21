@@ -32,15 +32,16 @@ enum class ExportTarget(
         "Camera animation (.miframes)",
         "miframes",
         "Import the .miframes file in Viontri, then right-click the camera > Apply Preset. " +
-            "Camera must be at the origin and named \"${ViontriExporter.PART_NAME}\".",
+            "Select the camera first (it must be at the origin, any name). The video is shared with it for the 3D scene.",
         listOf(
-            "In Viontri add a camera, set its position to 0, 0, 0 and its rotation to 0, and name it \"${ViontriExporter.PART_NAME}\". The animation is added on top of the camera's current position and rotation.",
+            "In Viontri add a camera and set its position to 0, 0, 0 and its rotation to 0. Any name works. The animation is added on top of the camera's current position and rotation.",
             "In CamTrack tap Share to apps or Save to Downloads (saved to Download/Exports/CamTrack/). Move the .miframes file to the device where you use Viontri.",
             "In Viontri drag and drop the .miframes file onto the window, or open the Library and tap Import File from Device.",
             "Move the playhead to the frame where the animation should start (usually 0).",
-            "Right-click (long-press on a touch screen) the camera in the Outliner and choose Apply Preset...",
+            "Select the camera, then right-click (long-press on a touch screen) it in the Outliner and choose Apply Preset...",
             "Pick the file name in the list (it has a file-up icon). A Success message appears and keyframes are added to the camera, one per frame.",
-            "Press Play. Only position and rotation are animated; the camera's field of view is not part of the .miframes format.",
+            "Set the camera's field of view to the vertical FOV CamTrack shows after export (.miframes cannot carry it).",
+            "For VFX: add a plane, apply the shared video as its video texture, and size/place it as CamTrack shows (width x height, units in front of the camera). Put your 3D objects around it, then press Play.",
         ),
     ),
     PRISMA(

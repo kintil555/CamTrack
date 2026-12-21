@@ -20,6 +20,7 @@ import com.kintil555.camtrack.track.LocalShareServer
 import com.kintil555.camtrack.track.Project
 import com.kintil555.camtrack.track.ProjectRepo
 import com.kintil555.camtrack.track.TrackExporter
+import com.kintil555.camtrack.track.sharesVideo
 import com.kintil555.camtrack.update.UpdateState
 import com.kintil555.camtrack.update.Updater
 import com.kintil555.camtrack.track.TrackerEngine
@@ -53,6 +54,8 @@ data class UiState(
     val ar: Boolean = false,
     /** True while the platform picker for the last recording is open. */
     val pickLastExport: Boolean = false,
+    /** Platform chosen when the project was created: Blender also records the video. */
+    val platform: ExportTarget = ExportTarget.BLENDER,
 )
 
 class CamTrackViewModel : ViewModel() {
@@ -159,6 +162,12 @@ class CamTrackViewModel : ViewModel() {
     fun setVideoCapture(vc: VideoCapture<Recorder>?) {
         videoCapture = vc
         _ui.update { it.copy(videoOk = vc != null) }
+    }
+
+    /** Platform the new project is for. Blender records video too (for VFX/CGI); the others get camera data only. */
+    fun setPlatform(t: ExportTarget) {
+        if (_ui.value.recording) return
+        _ui.update { it.copy(platform = t) }
     }
 
     fun setOrientation(o: Orientation) {
@@ -323,12 +332,13 @@ class CamTrackViewModel : ViewModel() {
         currentOrientation = _ui.value.orientation
         _ui.update { it.copy(recording = true, lastVideo = null, lastJson = null) }
 
+        val withVideo = _ui.value.platform.sharesVideo
         val a = ar
         if (a != null) {
-            a.start(currentName)
+            a.start(currentName, withVideo)
             return
         }
-        val vc = videoCapture
+        val vc = if (withVideo) videoCapture else null
         if (vc == null) {
             engine.beginRecording()
             return

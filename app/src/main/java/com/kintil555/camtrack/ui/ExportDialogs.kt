@@ -55,6 +55,34 @@ fun ExportPickerDialog(title: String, onPick: (ExportTarget) -> Unit, onDismiss:
     )
 }
 
+/**
+ * Shown when a new project is created: which platform will the tracking be used in?
+ * Blender also records the video (so VFX/CGI can be composited, not just the camera); the other
+ * platforms only receive camera animation, so no video is recorded for them.
+ */
+@Composable
+fun NewProjectDialog(onPick: (ExportTarget) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Use this tracking in…", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "Blender also records the video, so you can add VFX/CGI over the footage, not only a camera. " +
+                        "Other platforms get the camera animation only (no video).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                PlatformList(onPick)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 /** Numbered, step by step instructions for using an exported file in [target]. */
 @Composable
 fun HowToUseDialog(target: ExportTarget, onDismiss: () -> Unit) {

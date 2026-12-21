@@ -83,7 +83,7 @@ fun CamTrackApp(vm: CamTrackViewModel) {
         val canShare = !ui.plainMessage && (isAddon || json != null)
         val res = snack.showSnackbar(msg, actionLabel = if (canShare) "Share" else null)
         if (res == SnackbarResult.ActionPerformed) {
-            if (isAddon) AddonExporter.share(ctx, addon!!) else json?.let { vm.askShareLast() }
+            if (isAddon) AddonExporter.share(ctx, addon!!) else json?.let { vm.shareLast(ctx, ui.platform) }
         }
         vm.consumeMessage()
     }

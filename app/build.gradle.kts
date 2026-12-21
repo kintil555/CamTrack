@@ -96,4 +96,7 @@ dependencies {
     implementation("androidx.camera:camera-view:$camerax")
 
     implementation("com.google.ar:core:1.46.0")
+
+    // On-device pose detection for the Mocap (beta) feature.
+    implementation("com.google.mediapipe:tasks-vision:0.10.21")
 }

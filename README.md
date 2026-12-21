@@ -29,6 +29,16 @@ Tap **Share** on a project:
 - **Save to Downloads**: copies video + JSON to `Download/Exports/CamTrack/`.
 - **Share over Wi-Fi**: starts a small web server on the phone (stops when you close the dialog). Open the shown address in a browser on the same Wi-Fi/hotspot to download files, or paste it into Blender: 3D Viewport (or Movie Clip Editor) > press N > CamTrack tab > **Phone address**, then **Fetch from phone (Wi-Fi)**. It downloads the newest recording and shows the import dialog. No video or clip is needed to import the camera: the 3D Viewport panel keys the camera (ARCore position+rotation, or gyro rotation) and sets the timeline range. The 2D tracks still need the video open in the Movie Clip Editor. The address contains a random token; only people who have it can download.
 
+### Mocap (beta)
+
+Home > **Mocap (Beta)** records body motion with on-device pose detection (MediaPipe Pose Landmarker, 33 landmarks).
+1. Use even light (not too bright, not too dim), keep the whole body in view, 2 to 3 m from the phone.
+2. Press **Record**, move, press **Stop and review**.
+3. The review pass rejects glitches, rebuilds missed frames (monotone cubic interpolation), resamples to 30 fps and smooths with a zero-phase adaptive filter. Compare raw (orange) and reviewed (green), tune **Smoothing**, then **Re-run review**.
+4. **Save .bvh + .json** writes to `Download/CamTrack/Mocap/`. The skeleton is a T-pose humanoid with Unity/VRM bone names (Hips, Spine, Chest, Neck, Head, arms, legs), centimeters, Y up, facing +Z, so the BVH retargets to any model (Blender, Maya, Unity, Unreal). The JSON holds the same rig as local quaternions.
+
+Limits: single person, one camera. Hips translation is estimated from the image and is approximate; fingers, clavicles and twist are not captured. The model (~9 MB) is bundled by CI or downloaded on first use.
+
 ### 3D preview
 
 Tap the cube icon on a project to see the camera path and frustum in 3D (ARCore pose files show position + rotation, gyro files show rotation only). Drag to orbit, pinch to zoom, double-tap to reset, use the slider to scrub.

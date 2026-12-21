@@ -10,3 +10,4 @@ captures/
 __pycache__/
 *.jks
 *.keystore
+app/src/main/assets/*.task

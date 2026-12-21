@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -70,7 +71,7 @@ private const val TAB_PROJECTS = 0
 private const val TAB_ABOUT = 1
 
 @Composable
-fun HomeScreen(vm: CamTrackViewModel, snack: SnackbarHostState, onAdd: () -> Unit, onPreview: (Project) -> Unit) {
+fun HomeScreen(vm: CamTrackViewModel, snack: SnackbarHostState, onAdd: () -> Unit, onPreview: (Project) -> Unit, onMocap: () -> Unit) {
     val ctx = LocalContext.current
     val projects by vm.projects.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(TAB_PROJECTS) }
@@ -94,6 +95,12 @@ fun HomeScreen(vm: CamTrackViewModel, snack: SnackbarHostState, onAdd: () -> Uni
                     onClick = { tab = TAB_PROJECTS },
                     icon = { Icon(FolderIcon, contentDescription = null) },
                     label = { Text("Projects") },
+                )
+                NavigationBarItem(
+                    selected = false,
+                    onClick = onMocap,
+                    icon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                    label = { Text("Mocap") },
                 )
                 NavigationBarItem(
                     selected = tab == TAB_ABOUT,

@@ -62,6 +62,7 @@ fun CamTrackApp(vm: CamTrackViewModel) {
     val snack = remember { SnackbarHostState() }
     val upd by vm.update.collectAsStateWithLifecycle()
     var tracking by rememberSaveable { mutableStateOf(false) }
+    var mocap by rememberSaveable { mutableStateOf(false) }
     var preview by remember { mutableStateOf<Project?>(null) }
 
     UpdateDialog(vm, upd)
@@ -95,7 +96,9 @@ fun CamTrackApp(vm: CamTrackViewModel) {
         )
     }
 
-    if (tracking) {
+    if (mocap) {
+        MocapScreen(onClose = { mocap = false })
+    } else if (tracking) {
         TrackingScreen(vm, ui, snack, onClose = {
             vm.clearPins()
             tracking = false
@@ -103,7 +106,7 @@ fun CamTrackApp(vm: CamTrackViewModel) {
     } else if (preview != null) {
         Preview3DScreen(preview!!, onClose = { preview = null })
     } else {
-        HomeScreen(vm, snack, onAdd = { tracking = true }, onPreview = { preview = it })
+        HomeScreen(vm, snack, onAdd = { tracking = true }, onPreview = { preview = it }, onMocap = { mocap = true })
     }
 }
 

@@ -89,20 +89,12 @@ object PlatformExporter {
         return if (ok) wanted else actual
     }
 
-    /** Shares the converted [file] and, when given, the recording's [video] (footage for the 3D scene). */
-    fun share(ctx: Context, target: ExportTarget, file: Uri, video: Uri? = null) {
-        val send = if (video == null) {
-            Intent(Intent.ACTION_SEND).apply {
-                type = "*/*"
-                putExtra(Intent.EXTRA_STREAM, file)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        } else {
-            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "*/*"
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(file, video))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+    /** Shares the converted [file]. */
+    fun share(ctx: Context, target: ExportTarget, file: Uri) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "*/*"
+            putExtra(Intent.EXTRA_STREAM, file)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         ctx.startActivity(
             Intent.createChooser(send, "Share for ${target.label}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

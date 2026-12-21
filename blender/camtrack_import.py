@@ -1,7 +1,7 @@
 bl_info = {
     "name": "CamTrack Import",
     "author": "kintil555",
-    "version": (1, 5, 0),
+    "version": (1, 6, 0),
     "blender": (4, 2, 0),
     "location": "3D Viewport / Movie Clip Editor > Sidebar (N) > CamTrack",
     "description": "Import 2D tracks recorded by the CamTrack Android app as Blender motion tracking markers",
@@ -290,6 +290,58 @@ def pick_keyframes(clip, key_gap):
     return a, b
 
 
+def find_video(json_path, data):
+    """The .mp4 beside the JSON: same base name first, then the name stored in the file."""
+    folder = os.path.dirname(json_path)
+    stem = os.path.splitext(os.path.basename(json_path))[0]
+    for name in (stem + ".mp4", os.path.basename(data.get("video") or "")):
+        path = os.path.join(folder, name)
+        if name and os.path.isfile(path):
+            return path
+    return None
+
+
+def match_scene(scene, clip):
+    """Scene FPS and resolution follow the footage, so camera keys and video stay in sync."""
+    fps = float(clip.fps or 30.0)
+    scene.render.fps = max(1, round(fps))
+    scene.render.fps_base = scene.render.fps / fps
+    w, h = clip.size
+    if w and h:
+        scene.render.resolution_x, scene.render.resolution_y = w, h
+
+
+def setup_vfx(scene, cam, clip, offset=0):
+    """Footage as viewport background and as the compositor's layer under the render."""
+    clip.frame_start = 1 + offset
+    cam.data.show_background_images = True
+    bg = cam.data.background_images.new()
+    bg.source = "MOVIE_CLIP"
+    bg.clip = clip
+    bg.alpha = 1.0
+    scene.render.film_transparent = True
+
+    new_api = hasattr(scene, "compositing_node_group")  # Blender 5.0+
+    if new_api:
+        tree = bpy.data.node_groups.new("CamTrack VFX", "CompositorNodeTree")
+        tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+        out = tree.nodes.new("NodeGroupOutput")
+        scene.compositing_node_group = tree
+    else:
+        scene.use_nodes = True
+        tree = scene.node_tree
+        tree.nodes.clear()
+        out = tree.nodes.new("CompositorNodeComposite")
+    footage = tree.nodes.new("CompositorNodeMovieClip")
+    footage.clip = clip
+    render = tree.nodes.new("CompositorNodeRLayers")
+    over = tree.nodes.new("CompositorNodeAlphaOver")
+    images = [s for s in over.inputs if s.type == "RGBA"]
+    tree.links.new(footage.outputs["Image"], images[0])
+    tree.links.new(render.outputs["Image"], images[1])
+    tree.links.new(over.outputs["Image"], out.inputs[0])
+
+
 class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
     bl_idname = "camtrack.import_json"
     bl_label = "Import CamTrack JSON"
@@ -316,6 +368,7 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
         default=0.0,
         min=0.0,
     )
+    use_video: BoolProperty(name="Video for VFX", description="Load the .mp4 beside the JSON, match FPS/resolution and composite the render over it", default=True)
     refine_focal: BoolProperty(name="Refine focal length", description="Let the solver adjust focal length", default=True)
     key_gap: IntProperty(name="Keyframe gap", description="Frames between solver keyframes A and B", default=30, min=5)
 
@@ -329,6 +382,16 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
 
         msg = ""
         n = 0
+        video = None
+        if self.use_video:
+            path = find_video(self.filepath, data)
+            if path:
+                video = bpy.data.movieclips.load(path, check_existing=True)
+                match_scene(context.scene, video)
+            else:
+                self.report({"WARNING"}, "No .mp4 beside the JSON; camera only")
+        # Keys must follow the footage rate, even from the 3D Viewport.
+        fps_clip = clip or video
         if clip is not None:
             n = import_tracks(clip, data, self.offset, self.min_length, self.prefix, fps_override=self.fps_override)
             apply_camera_settings(clip, self.focal_mm, self.sensor_mm)
@@ -336,14 +399,17 @@ class CAMTRACK_OT_import(bpy.types.Operator, ImportHelper):
                 refine_intrinsics(clip)
             msg = "Imported %d tracks @ %.3f fps" % (n, resolve_fps(clip, data, self.fps_override))
         if self.import_rotation or clip is None:
-            cam = import_pose_camera(context, clip, data, self.offset, self.fps_override)
+            cam = import_pose_camera(context, fps_clip, data, self.offset, self.fps_override)
             kind = "position+rotation keyed (ARCore)"
             if not cam:
-                cam = import_camera(context, clip, data, self.offset, self.fps_override)
+                cam = import_camera(context, fps_clip, data, self.offset, self.fps_override)
                 kind = "rotation keyed"
             if cam:
                 msg += ("; " if msg else "") + "camera " + kind
                 _fit_timeline(context, cam)
+                if video:
+                    setup_vfx(context.scene, cam, video, self.offset)
+                    msg += "; video synced for VFX"
             elif clip is None:
                 self.report({"WARNING"}, "No camera data in this file (needs a recording from a newer app)")
                 return {"CANCELLED"}
@@ -406,7 +472,7 @@ class CAMTRACK_OT_fetch_phone(bpy.types.Operator):
     bl_description = "Download a recording from the CamTrack app over the local network, then open the import dialog"
 
     index: IntProperty(name="Recording", description="0 = newest recording on the phone", default=0, min=0)
-    download_video: BoolProperty(name="Download video", description="Also download the .mp4 (only needed to import 2D tracks in the Movie Clip Editor)", default=False)
+    download_video: BoolProperty(name="Download video", description="Also download the .mp4 (VFX compositing and 2D tracks)", default=True)
     folder: StringProperty(
         name="Save to",
         description="Folder for the downloaded files",
